@@ -679,6 +679,7 @@ function KnowledgeView({
           name: form.get("name"),
           description: form.get("description"),
           embedding_profile_id: form.get("embedding_profile_id") || null,
+          chunk_strategy: form.get("chunk_strategy"),
           chunk_size: Number(form.get("chunk_size")),
           chunk_overlap: Number(form.get("chunk_overlap")),
         }),
@@ -730,6 +731,40 @@ function KnowledgeView({
       });
       event.currentTarget.reset();
       notify("网页抓取已加入摄取队列");
+      await Promise.all([refresh(), loadDocuments()]);
+    } catch (caught) {
+      notify(errorMessage(caught), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function uploadVersion(document: Document, file: File) {
+    setBusy(true);
+    const data = new FormData();
+    data.append("file", file);
+    try {
+      await api(`/documents/${document.id}/versions/upload`, {
+        method: "POST",
+        body: data,
+      });
+      notify(`文档“${document.name}”的新版本已加入摄取队列`);
+      await Promise.all([refresh(), loadDocuments()]);
+    } catch (caught) {
+      notify(errorMessage(caught), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refreshUrlDocument(document: Document) {
+    setBusy(true);
+    try {
+      await api(`/documents/${document.id}/refresh`, {
+        method: "POST",
+        body: JSON.stringify({ max_pages: 20, max_depth: 1 }),
+      });
+      notify(`网页“${document.name}”已加入刷新队列`);
       await Promise.all([refresh(), loadDocuments()]);
     } catch (caught) {
       notify(errorMessage(caught), "error");
@@ -820,12 +855,21 @@ function KnowledgeView({
               </select>
             </label>
             <label>
+              切片策略
+              <input
+                name="chunk_strategy"
+                defaultValue="token_window"
+                pattern="[a-z][a-z0-9_]{0,39}"
+                required
+              />
+            </label>
+            <label>
               切片大小
               <input
                 name="chunk_size"
                 type="number"
-                min="100"
-                max="4000"
+                min="128"
+                max="2048"
                 defaultValue="512"
                 required
               />
@@ -836,7 +880,7 @@ function KnowledgeView({
                 name="chunk_overlap"
                 type="number"
                 min="0"
-                max="1000"
+                max="512"
                 defaultValue="80"
                 required
               />
@@ -892,6 +936,10 @@ function KnowledgeView({
                     <p>{selectedKnowledgeBase.description || "暂无描述"}</p>
                   </div>
                   <dl>
+                    <div>
+                      <dt>策略</dt>
+                      <dd>{selectedKnowledgeBase.chunk_strategy}</dd>
+                    </div>
                     <div>
                       <dt>切片</dt>
                       <dd>
@@ -1033,6 +1081,34 @@ function KnowledgeView({
                                 : "processing"
                             }
                           />
+                          {document.source_type === "url" ? (
+                            <button
+                              className="icon-button"
+                              title="重新抓取网页"
+                              disabled={busy}
+                              onClick={() => void refreshUrlDocument(document)}
+                            >
+                              <RefreshCw size={15} />
+                            </button>
+                          ) : (
+                            <label
+                              className="icon-button"
+                              title="上传新版本"
+                              aria-disabled={busy}
+                            >
+                              <Upload size={15} />
+                              <input
+                                type="file"
+                                hidden
+                                disabled={busy}
+                                onChange={(event) => {
+                                  const file = event.currentTarget.files?.[0];
+                                  event.currentTarget.value = "";
+                                  if (file) void uploadVersion(document, file);
+                                }}
+                              />
+                            </label>
+                          )}
                           <button
                             className="icon-button"
                             title={
@@ -1174,6 +1250,7 @@ function AppsView({
             rerank_top_k: 30,
             final_top_k: Number(form.get("final_top_k")),
             minimum_score: Number(form.get("minimum_score")),
+            history_messages: Number(form.get("history_messages")),
           },
         }),
       });
@@ -1311,6 +1388,17 @@ function AppsView({
                   max="1"
                   step="0.01"
                   defaultValue="0.05"
+                  required
+                />
+              </label>
+              <label>
+                历史消息数
+                <input
+                  name="history_messages"
+                  type="number"
+                  min="0"
+                  max="50"
+                  defaultValue="12"
                   required
                 />
               </label>

@@ -125,6 +125,17 @@ services:
       minio: { condition: service_healthy }
       clamav: { condition: service_healthy }
 
+  dispatcher:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: api
+    environment: *api-env
+    command: ["python", "-m", "rag_scaffolding.services.outbox"]
+    depends_on:
+      db-bootstrap: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
   web:
     build:
       context: .

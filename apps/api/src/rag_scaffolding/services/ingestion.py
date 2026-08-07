@@ -1,11 +1,9 @@
 import asyncio
 import hashlib
-import tempfile
 from io import BytesIO
-from pathlib import Path
 
-from bs4 import BeautifulSoup
 from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from rag_scaffolding.core.config import get_settings
 from rag_scaffolding.db.session import SessionLocal, reset_tenant_context, set_tenant_context
@@ -20,9 +18,10 @@ from rag_scaffolding.models.entities import (
     ProviderConfig,
 )
 from rag_scaffolding.services.crawler import crawl
+from rag_scaffolding.services.parsers import parse_document as parse_with_registered_parser
 from rag_scaffolding.services.providers import embedding_provider
 from rag_scaffolding.services.storage import get_object_store
-from rag_scaffolding.services.text import chunk_text, search_tokens
+from rag_scaffolding.services.text import resolve_chunking_strategy, search_tokens
 from rag_scaffolding.services.vector_stores import VectorRecord
 from rag_scaffolding.services.vector_stores.registry import resolve_vector_store
 
@@ -30,26 +29,8 @@ from rag_scaffolding.services.vector_stores.registry import resolve_vector_store
 async def parse_document(
     data: bytes, filename: str, content_type: str
 ) -> tuple[str, dict[str, object]]:
-    suffix = Path(filename).suffix.lower()
-    if suffix in {".txt", ".md", ".markdown", ".csv"} or content_type.startswith("text/plain"):
-        return data.decode("utf-8", errors="replace"), {"parser": "builtin"}
-    if suffix in {".html", ".htm"} or "html" in content_type:
-        soup = BeautifulSoup(data.decode("utf-8", errors="replace"), "html.parser")
-        return soup.get_text("\n\n"), {
-            "parser": "builtin-html",
-            "title": soup.title.string if soup.title else None,
-        }
-    try:
-        from docling.document_converter import DocumentConverter
-    except ImportError as exc:
-        raise RuntimeError(
-            f"{suffix or content_type} parsing requires the optional 'ingestion' dependency"
-        ) from exc
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as source:
-        source.write(data)
-        source.flush()
-        result = await asyncio.to_thread(DocumentConverter().convert, source.name)
-        return result.document.export_to_markdown(), {"parser": "docling"}
+    parsed = await parse_with_registered_parser(data, filename, content_type)
+    return parsed.text, parsed.metadata
 
 
 async def _scan(data: bytes) -> None:
@@ -119,15 +100,47 @@ async def process_ingestion(job_id: str, tenant_id: str | None = None) -> None:
                 )
                 text, metadata = await parse_document(data, document.name, content_type)
 
+            content_sha256 = hashlib.sha256(text.encode()).hexdigest()
+            duplicate = await session.scalar(
+                select(DocumentVersion).where(
+                    DocumentVersion.document_id == document.id,
+                    DocumentVersion.sha256 == content_sha256,
+                    DocumentVersion.id != version.id,
+                )
+            )
+            if duplicate:
+                if duplicate.status != JobStatus.ready:
+                    raise RuntimeError(
+                        "Identical document content already exists in a non-ready version"
+                    )
+                version.raw_text = None
+                version.parsed_metadata = {
+                    **version.parsed_metadata,
+                    **metadata,
+                    "content_sha256": content_sha256,
+                    "deduplicated_version_id": duplicate.id,
+                }
+                version.status = JobStatus.cancelled
+                document.active_version_id = duplicate.id
+                job.status = JobStatus.ready
+                job.stage = "unchanged"
+                job.progress = 1
+                await session.commit()
+                return
+
             version.raw_text = text
-            version.parsed_metadata = {**version.parsed_metadata, **metadata}
-            version.sha256 = hashlib.sha256(text.encode()).hexdigest()
+            version.parsed_metadata = {
+                **version.parsed_metadata,
+                **metadata,
+                "content_sha256": content_sha256,
+            }
+            version.sha256 = content_sha256
             job.status = JobStatus.chunking
             job.stage = "chunking"
             job.progress = 0.45
             await session.commit()
 
-            chunks = chunk_text(
+            chunks = resolve_chunking_strategy(knowledge_base.chunk_strategy).chunk(
                 text,
                 chunk_size=knowledge_base.chunk_size,
                 overlap=knowledge_base.chunk_overlap,
@@ -223,8 +236,8 @@ async def process_ingestion(job_id: str, tenant_id: str | None = None) -> None:
             await reset_tenant_context(session)
 
 
-async def next_document_version(session: object, document_id: str) -> int:
-    value = await session.scalar(  # type: ignore[attr-defined]
+async def next_document_version(session: AsyncSession, document_id: str) -> int:
+    value = await session.scalar(
         select(func.max(DocumentVersion.version)).where(DocumentVersion.document_id == document_id)
     )
     return int(value or 0) + 1

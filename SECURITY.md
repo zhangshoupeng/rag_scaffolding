@@ -17,3 +17,4 @@ Do not open public issues containing credentials, tenant data or an exploitable 
 
 API Keys are bearer credentials. They are shown once, hashed at rest, scoped, auditable and revocable. Provider credentials are encrypted at rest but remain decryptable by API and Worker processes; production access to those workloads must therefore be restricted.
 
+`api_keys` is an authentication control-plane table and does not use tenant RLS because a key hash must be resolved before tenant context exists. It is not exposed through an unscoped listing endpoint; all management operations still require an authenticated principal and explicit tenant predicates. The outbox also omits RLS so the Dispatcher can scan all tenants, but stores only allow-listed task names and opaque IDs rather than documents, prompts or credentials.

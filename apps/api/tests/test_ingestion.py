@@ -5,6 +5,7 @@ import pytest
 
 from rag_scaffolding import worker
 from rag_scaffolding.services import ingestion
+from rag_scaffolding.services.parsers import ParsedDocument, register_document_parser
 
 
 async def test_clamav_receives_a_binary_stream(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -26,6 +27,24 @@ async def test_clamav_receives_a_binary_stream(monkeypatch: pytest.MonkeyPatch) 
     )
 
     await ingestion._scan(payload)
+
+
+async def test_custom_document_parser_can_be_registered() -> None:
+    class CustomParser:
+        name = "custom-test"
+
+        def supports(self, *, filename: str, content_type: str) -> bool:
+            del content_type
+            return filename.endswith(".acme")
+
+        async def parse(self, *, data: bytes, filename: str, content_type: str) -> ParsedDocument:
+            del filename, content_type
+            return ParsedDocument(data.decode().upper(), {"parser": self.name})
+
+    register_document_parser(CustomParser())
+    text, metadata = await ingestion.parse_document(b"custom", "document.acme", "application/acme")
+    assert text == "CUSTOM"
+    assert metadata == {"parser": "custom-test"}
 
 
 async def test_worker_disposes_connections_before_task_loop_closes(

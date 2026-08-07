@@ -208,6 +208,7 @@ class KnowledgeBaseCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=4000)
     embedding_profile_id: str | None = None
+    chunk_strategy: str = Field(default="token_window", pattern=r"^[a-z][a-z0-9_]{0,39}$")
     chunk_size: int = Field(default=512, ge=128, le=2048)
     chunk_overlap: int = Field(default=80, ge=0, le=512)
 
@@ -226,6 +227,7 @@ class KnowledgeBaseResponse(ORMModel):
     description: str
     embedding_profile_id: str | None
     status: str
+    chunk_strategy: str
     chunk_size: int
     chunk_overlap: int
     created_at: datetime
@@ -239,6 +241,17 @@ class DocumentResponse(ORMModel):
     source_uri: str | None
     active_version_id: str | None
     created_at: datetime
+
+
+class DocumentVersionResponse(ORMModel):
+    id: str
+    document_id: str
+    version: int
+    sha256: str
+    status: JobStatus
+    parsed_metadata: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
 
 
 class ChunkPreviewResponse(ORMModel):
@@ -265,6 +278,11 @@ class DocumentChunksResponse(BaseModel):
 
 class UrlIngestRequest(BaseModel):
     url: HttpUrl
+    max_pages: int = Field(default=20, ge=1, le=100)
+    max_depth: int = Field(default=1, ge=0, le=2)
+
+
+class UrlRefreshRequest(BaseModel):
     max_pages: int = Field(default=20, ge=1, le=100)
     max_depth: int = Field(default=1, ge=0, le=2)
 
@@ -298,6 +316,7 @@ class RagAppCreate(BaseModel):
             "rerank_top_k": 30,
             "final_top_k": 8,
             "minimum_score": 0.05,
+            "history_messages": 12,
         }
     )
 

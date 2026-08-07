@@ -96,6 +96,10 @@ export async function streamChat(
       if (event === "token") handlers.onToken(payload.content);
       if (event === "retrieval") handlers.onCitations(payload.citations);
       if (event === "done") handlers.onDone(payload);
+      if (event === "error") {
+        await reader.cancel();
+        throw new ApiError(500, payload.message || "回答生成失败，请稍后重试");
+      }
     }
   }
 }

@@ -6,7 +6,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import cast, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from rag_scaffolding.models.entities import Chunk, Document
+from rag_scaffolding.models.entities import Chunk, Document, KnowledgeBase
 from rag_scaffolding.services.vector_stores.base import (
     VectorBackendType,
     VectorHit,
@@ -84,6 +84,7 @@ class PgVectorStore(VectorStore):
         base = (
             select(Chunk)
             .join(Document, Document.active_version_id == Chunk.document_version_id)
+            .join(KnowledgeBase, KnowledgeBase.id == Chunk.knowledge_base_id)
             .where(
                 Chunk.tenant_id == query.tenant_id,
                 Chunk.knowledge_base_id.in_(query.knowledge_base_ids),
@@ -91,6 +92,8 @@ class PgVectorStore(VectorStore):
                 Chunk.embedding.is_not(None),
                 Document.tenant_id == query.tenant_id,
                 Document.deleted_at.is_(None),
+                KnowledgeBase.tenant_id == query.tenant_id,
+                KnowledgeBase.status == "active",
             )
         )
         if session.bind and session.bind.dialect.name == "postgresql":

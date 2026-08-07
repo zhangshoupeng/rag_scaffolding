@@ -9,12 +9,15 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from rag_scaffolding.api.router import api_router
 from rag_scaffolding.api.routes.chat import openai_chat_completion
-from rag_scaffolding.core.config import get_settings
+from rag_scaffolding.core.config import get_settings, validate_runtime_settings
 from rag_scaffolding.core.observability import configure_observability
+from rag_scaffolding.core.plugins import load_plugin_modules
 from rag_scaffolding.db.base import Base
 from rag_scaffolding.db.session import engine
 
 settings = get_settings()
+validate_runtime_settings(settings)
+load_plugin_modules(settings.plugin_modules)
 configure_observability(settings)
 
 

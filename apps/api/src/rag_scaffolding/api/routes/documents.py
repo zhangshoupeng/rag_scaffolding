@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
 import mimetypes
+import uuid
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -20,14 +22,17 @@ from rag_scaffolding.schemas.api import (
     ChunkPreviewResponse,
     DocumentChunksResponse,
     DocumentResponse,
+    DocumentVersionResponse,
     JobResponse,
     UrlIngestRequest,
+    UrlRefreshRequest,
 )
 from rag_scaffolding.services.access import can_access_knowledge_base
 from rag_scaffolding.services.audit import record_audit
-from rag_scaffolding.services.ingestion import process_ingestion
+from rag_scaffolding.services.cleanup import cleanup_deleted_document
+from rag_scaffolding.services.ingestion import next_document_version, process_ingestion
+from rag_scaffolding.services.outbox import enqueue_task
 from rag_scaffolding.services.storage import get_object_store
-from rag_scaffolding.worker import ingest_document
 
 router = APIRouter(tags=["documents"])
 
@@ -47,11 +52,60 @@ async def _knowledge_base(
     return item
 
 
-async def _dispatch(job_id: str, tenant_id: str, settings: SettingsDep) -> None:
+def _enqueue_ingestion(
+    session: SessionDep, job_id: str, tenant_id: str, settings: SettingsDep
+) -> None:
+    if not settings.eager_tasks:
+        enqueue_task(
+            session,
+            tenant_id=tenant_id,
+            task_name="rag.ingest_document",
+            args=[job_id, tenant_id],
+        )
+
+
+def _enqueue_cleanup(
+    session: SessionDep, document_id: str, tenant_id: str, settings: SettingsDep
+) -> None:
+    if not settings.eager_tasks:
+        enqueue_task(
+            session,
+            tenant_id=tenant_id,
+            task_name="rag.cleanup_document",
+            args=[document_id, tenant_id],
+        )
+
+
+async def _run_eager_ingestion(job_id: str, tenant_id: str, settings: SettingsDep) -> None:
     if settings.eager_tasks:
         await process_ingestion(job_id, tenant_id)
-    else:
-        ingest_document.delay(job_id, tenant_id)
+
+
+async def _run_eager_cleanup(document_id: str, tenant_id: str, settings: SettingsDep) -> None:
+    if settings.eager_tasks:
+        await cleanup_deleted_document(document_id, tenant_id)
+
+
+async def _document(
+    document_id: str,
+    session: SessionDep,
+    principal: PrincipalDep,
+    *,
+    for_update: bool = False,
+) -> Document:
+    query = select(Document).where(
+        Document.id == document_id,
+        Document.tenant_id == principal.tenant_id,
+        Document.deleted_at.is_(None),
+    )
+    if for_update:
+        query = query.with_for_update()
+    document = await session.scalar(query)
+    if not document or not await can_access_knowledge_base(
+        session, principal, document.knowledge_base_id
+    ):
+        raise HTTPException(status_code=404, detail="Document not found")
+    return document
 
 
 @router.get("/knowledge-bases/{knowledge_base_id}/documents", response_model=list[DocumentResponse])
@@ -155,6 +209,27 @@ async def preview_document_chunks(
     )
 
 
+@router.get("/documents/{document_id}/versions", response_model=list[DocumentVersionResponse])
+async def list_document_versions(
+    document_id: str,
+    session: SessionDep,
+    principal: PrincipalDep,
+) -> list[DocumentVersion]:
+    document = await _document(document_id, session, principal)
+    return list(
+        (
+            await session.scalars(
+                select(DocumentVersion)
+                .where(
+                    DocumentVersion.document_id == document.id,
+                    DocumentVersion.tenant_id == principal.tenant_id,
+                )
+                .order_by(DocumentVersion.version.desc())
+            )
+        ).all()
+    )
+
+
 @router.post(
     "/knowledge-bases/{knowledge_base_id}/documents/upload",
     response_model=JobResponse,
@@ -216,6 +291,7 @@ async def upload_document(
         idempotency_key=idem,
     )
     session.add(job)
+    await session.flush()
     record_audit(
         session,
         tenant_id=principal.tenant_id,
@@ -225,8 +301,109 @@ async def upload_document(
         resource_id=document.id,
         details={"filename": name, "sha256": digest},
     )
+    _enqueue_ingestion(session, job.id, principal.tenant_id, settings)
     await session.commit()
-    await _dispatch(job.id, principal.tenant_id, settings)
+    await _run_eager_ingestion(job.id, principal.tenant_id, settings)
+    await session.refresh(job)
+    return job
+
+
+@router.post(
+    "/documents/{document_id}/versions/upload",
+    response_model=JobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def upload_document_version(
+    document_id: str,
+    session: SessionDep,
+    settings: SettingsDep,
+    principal: EditorDep,
+    file: Annotated[UploadFile, File()],
+    idempotency_key: Annotated[str | None, Form()] = None,
+) -> IngestionJob:
+    data = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
+    if len(data) > settings.max_upload_mb * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"File exceeds {settings.max_upload_mb} MB")
+    if not data:
+        raise HTTPException(status_code=400, detail="File is empty")
+
+    document = await _document(document_id, session, principal, for_update=True)
+    if document.source_type != "upload":
+        raise HTTPException(status_code=409, detail="Only uploaded documents accept file versions")
+    digest = hashlib.sha256(data).hexdigest()
+    idem = idempotency_key or f"upload-version:{document.id}:{digest}"
+    existing_job = await session.scalar(
+        select(IngestionJob).where(
+            IngestionJob.tenant_id == principal.tenant_id,
+            IngestionJob.idempotency_key == idem,
+        )
+    )
+    if existing_job:
+        return existing_job
+    existing_version = await session.scalar(
+        select(DocumentVersion).where(
+            DocumentVersion.document_id == document.id,
+            DocumentVersion.sha256 == digest,
+        )
+    )
+    if existing_version:
+        duplicate_job: IngestionJob | None = await session.scalar(
+            select(IngestionJob)
+            .where(IngestionJob.document_version_id == existing_version.id)
+            .order_by(IngestionJob.created_at.desc())
+        )
+        if duplicate_job:
+            return duplicate_job
+        raise HTTPException(status_code=409, detail="This document content already exists")
+
+    version_number = await next_document_version(session, document.id)
+    filename = file.filename or document.name
+    content_type = (
+        file.content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    )
+    object_key = (
+        f"{principal.tenant_id}/{document.knowledge_base_id}/{document.id}/{digest}/{filename}"
+    )
+    try:
+        await asyncio.to_thread(get_object_store().put, object_key, data, content_type)
+        version = DocumentVersion(
+            tenant_id=principal.tenant_id,
+            document_id=document.id,
+            version=version_number,
+            sha256=digest,
+            object_key=object_key,
+            parsed_metadata={
+                "content_type": content_type,
+                "size_bytes": len(data),
+                "filename": filename,
+            },
+        )
+        session.add(version)
+        await session.flush()
+        job = IngestionJob(
+            tenant_id=principal.tenant_id,
+            document_version_id=version.id,
+            idempotency_key=idem,
+        )
+        session.add(job)
+        await session.flush()
+        record_audit(
+            session,
+            tenant_id=principal.tenant_id,
+            actor_user_id=principal.user_id,
+            action="document.version.upload",
+            resource_type="document",
+            resource_id=document.id,
+            details={"version": version_number, "filename": filename, "sha256": digest},
+        )
+        _enqueue_ingestion(session, job.id, principal.tenant_id, settings)
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        with suppress(Exception):
+            await asyncio.to_thread(get_object_store().delete, object_key)
+        raise
+    await _run_eager_ingestion(job.id, principal.tenant_id, settings)
     await session.refresh(job)
     return job
 
@@ -278,8 +455,59 @@ async def ingest_url(
         idempotency_key=idem,
     )
     session.add(job)
+    await session.flush()
+    _enqueue_ingestion(session, job.id, principal.tenant_id, settings)
     await session.commit()
-    await _dispatch(job.id, principal.tenant_id, settings)
+    await _run_eager_ingestion(job.id, principal.tenant_id, settings)
+    await session.refresh(job)
+    return job
+
+
+@router.post(
+    "/documents/{document_id}/refresh",
+    response_model=JobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def refresh_url_document(
+    document_id: str,
+    payload: UrlRefreshRequest,
+    session: SessionDep,
+    settings: SettingsDep,
+    principal: EditorDep,
+) -> IngestionJob:
+    document = await _document(document_id, session, principal, for_update=True)
+    if document.source_type != "url" or not document.source_uri:
+        raise HTTPException(status_code=409, detail="Only URL documents can be refreshed")
+    version_number = await next_document_version(session, document.id)
+    placeholder_sha = hashlib.sha256(f"{document.source_uri}:{uuid.uuid4()}".encode()).hexdigest()
+    version = DocumentVersion(
+        tenant_id=principal.tenant_id,
+        document_id=document.id,
+        version=version_number,
+        sha256=placeholder_sha,
+        parsed_metadata={"max_pages": payload.max_pages, "max_depth": payload.max_depth},
+    )
+    session.add(version)
+    await session.flush()
+    job = IngestionJob(
+        tenant_id=principal.tenant_id,
+        document_version_id=version.id,
+        idempotency_key=f"url-refresh:{document.id}:{version.id}",
+    )
+    session.add(job)
+    await session.flush()
+    record_audit(
+        session,
+        tenant_id=principal.tenant_id,
+        actor_user_id=principal.user_id,
+        action="document.url.refresh",
+        resource_type="document",
+        resource_id=document.id,
+        details={"version": version_number, "url": document.source_uri},
+    )
+    _enqueue_ingestion(session, job.id, principal.tenant_id, settings)
+    await session.commit()
+    await _run_eager_ingestion(job.id, principal.tenant_id, settings)
     await session.refresh(job)
     return job
 
@@ -315,14 +543,20 @@ async def retry_job(
     job.stage = "queued"
     job.error_code = None
     job.error_message = None
+    _enqueue_ingestion(session, job.id, principal.tenant_id, settings)
     await session.commit()
-    await _dispatch(job.id, principal.tenant_id, settings)
+    await _run_eager_ingestion(job.id, principal.tenant_id, settings)
     await session.refresh(job)
     return job
 
 
 @router.delete("/documents/{document_id}", status_code=204)
-async def delete_document(document_id: str, session: SessionDep, principal: EditorDep) -> None:
+async def delete_document(
+    document_id: str,
+    session: SessionDep,
+    settings: SettingsDep,
+    principal: EditorDep,
+) -> None:
     document = await session.scalar(
         select(Document).where(
             Document.id == document_id, Document.tenant_id == principal.tenant_id
@@ -332,4 +566,14 @@ async def delete_document(document_id: str, session: SessionDep, principal: Edit
         raise HTTPException(status_code=404, detail="Document not found")
     document.deleted_at = datetime.now(UTC)
     document.active_version_id = None
+    record_audit(
+        session,
+        tenant_id=principal.tenant_id,
+        actor_user_id=principal.user_id,
+        action="document.delete",
+        resource_type="document",
+        resource_id=document.id,
+    )
+    _enqueue_cleanup(session, document.id, principal.tenant_id, settings)
     await session.commit()
+    await _run_eager_cleanup(document.id, principal.tenant_id, settings)

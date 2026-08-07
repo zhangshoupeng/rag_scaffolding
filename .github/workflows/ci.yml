@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - run: uv sync --package rag-scaffolding-api --extra dev --locked
-      - run: uv run ruff check src tests
+      - run: uv run ruff check src tests integration
         working-directory: apps/api
       - run: uv run mypy src
         working-directory: apps/api
@@ -45,9 +45,85 @@ jobs:
       - run: npm run build
         working-directory: apps/web
 
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: rag
+          POSTGRES_USER: rag
+          POSTGRES_PASSWORD: rag
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rag"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      RAG_ENV: test
+      RAG_DATABASE_URL: postgresql+asyncpg://rag_app:integration-password@localhost:5432/rag
+      RAG_MIGRATION_DATABASE_URL: postgresql+asyncpg://rag:rag@localhost:5432/rag
+      RAG_AUTO_CREATE_SCHEMA: "false"
+      RAG_SECRET_KEY: integration-secret-key-with-at-least-32-characters
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --package rag-scaffolding-api --extra dev --locked
+      - run: uv run alembic upgrade head
+        working-directory: apps/api
+        env:
+          RAG_DATABASE_URL: postgresql+asyncpg://rag:rag@localhost:5432/rag
+      - run: uv run python integration/bootstrap_postgres.py
+        working-directory: apps/api
+      - run: uv run pytest integration/test_postgres_rls.py -q
+        working-directory: apps/api
+
+  scaffold:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Generate default project
+        run: >-
+          uvx --from copier copier copy --trust --defaults --vcs-ref=HEAD
+          --data 'project_name=Acme Search' --data project_slug=acme-search
+          --data python_package=acme_search --data api_package_name=acme-search-api
+          --data web_package_name=acme-search-web --data env_prefix=ACME
+          . /tmp/acme-search
+      - name: Generate minimal API project
+        run: >-
+          uvx --from copier copier copy --trust --defaults --vcs-ref=HEAD
+          --data 'project_name=API Search' --data project_slug=api-search
+          --data python_package=api_search --data api_package_name=api-search-api
+          --data web_package_name=api-search-web --data env_prefix=SEARCH
+          --data include_web=false --data include_clamav=false --data include_helm=false
+          --data include_observability_stack=false --data api_port=18000
+          . /tmp/api-search
+      - name: Verify generated projects
+        run: |
+          test -d /tmp/acme-search/apps/api/src/acme_search
+          test -d /tmp/acme-search/deploy/helm/acme-search
+          test ! -e /tmp/api-search/apps/web
+          test ! -e /tmp/api-search/deploy/helm
+          test ! -e /tmp/api-search/observability
+          docker compose -f /tmp/acme-search/docker-compose.yml config --quiet
+          docker compose -f /tmp/api-search/docker-compose.yml config --quiet
+          cd /tmp/acme-search
+          uv sync --package acme-search-api --extra dev --locked
+          cd apps/api
+          uv run ruff check src tests
+          uv run mypy src
+
   containers:
     runs-on: ubuntu-latest
-    needs: [backend, frontend]
+    needs: [backend, frontend, postgres, scaffold]
     steps:
       - uses: actions/checkout@v5
       - run: docker compose config --quiet

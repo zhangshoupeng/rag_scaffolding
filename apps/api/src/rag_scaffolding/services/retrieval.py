@@ -8,6 +8,7 @@ from rag_scaffolding.models.entities import (
     Chunk,
     Document,
     EmbeddingProfile,
+    KnowledgeBase,
     ProviderConfig,
     RagApp,
 )
@@ -41,6 +42,20 @@ async def retrieve(
     app: RagApp,
     query: str,
 ) -> list[RetrievedChunk]:
+    active_knowledge_base_ids = set(
+        (
+            await session.scalars(
+                select(KnowledgeBase.id).where(
+                    KnowledgeBase.id.in_(app.knowledge_base_ids),
+                    KnowledgeBase.tenant_id == tenant_id,
+                    KnowledgeBase.status == "active",
+                )
+            )
+        ).all()
+    )
+    if active_knowledge_base_ids != set(app.knowledge_base_ids):
+        return []
+
     config = app.retrieval_config
     dense_top_k = _int_config(config, "dense_top_k", 50)
     lexical_top_k = _int_config(config, "lexical_top_k", 50)
@@ -131,8 +146,6 @@ async def _embedding_profile(
 ) -> EmbeddingProfile | None:
     if not app.knowledge_base_ids:
         return None
-    from rag_scaffolding.models.entities import KnowledgeBase
-
     knowledge_base = await session.scalar(
         select(KnowledgeBase).where(
             KnowledgeBase.id == app.knowledge_base_ids[0],
@@ -168,12 +181,15 @@ async def _hydrate_hits(
         await session.execute(
             select(Chunk, Document)
             .join(Document, Document.active_version_id == Chunk.document_version_id)
+            .join(KnowledgeBase, KnowledgeBase.id == Chunk.knowledge_base_id)
             .where(
                 Chunk.id.in_(hit_ids),
                 Chunk.tenant_id == tenant_id,
                 Chunk.knowledge_base_id.in_(knowledge_base_ids),
                 Document.tenant_id == tenant_id,
                 Document.deleted_at.is_(None),
+                KnowledgeBase.tenant_id == tenant_id,
+                KnowledgeBase.status == "active",
             )
         )
     ).all()

@@ -1,6 +1,15 @@
-.PHONY: dev test lint format api web compose-up compose-down urls open-web
+.PHONY: dev doctor migrate seed test lint format api web compose-up compose-down urls open-web
 
 dev: compose-up
+
+doctor:
+	uv run --package rag-scaffolding-api rag-scaffold doctor
+
+migrate:
+	uv run --package rag-scaffolding-api rag-scaffold migrate --local
+
+seed:
+	uv run --package rag-scaffolding-api rag-scaffold seed --email "$${EMAIL:-owner@example.com}"
 
 compose-up:
 	docker compose up --build -d
@@ -33,9 +42,9 @@ test:
 	cd apps/web && npm test
 
 lint:
-	cd apps/api && uv run ruff check src tests && uv run mypy src
+	cd apps/api && uv run ruff check src tests integration && uv run mypy src
 	cd apps/web && npm run lint && npm run typecheck
 
 format:
-	cd apps/api && uv run ruff format src tests
+	cd apps/api && uv run ruff format src tests integration
 	cd apps/web && npm run format

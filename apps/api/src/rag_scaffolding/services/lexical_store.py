@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from rag_scaffolding.models.entities import Chunk, Document
+from rag_scaffolding.models.entities import Chunk, Document, KnowledgeBase
 from rag_scaffolding.services.text import search_tokens
 
 
@@ -29,11 +29,14 @@ class PostgresLexicalStore:
         base = (
             select(Chunk)
             .join(Document, Document.active_version_id == Chunk.document_version_id)
+            .join(KnowledgeBase, KnowledgeBase.id == Chunk.knowledge_base_id)
             .where(
                 Chunk.tenant_id == tenant_id,
                 Chunk.knowledge_base_id.in_(knowledge_base_ids),
                 Document.tenant_id == tenant_id,
                 Document.deleted_at.is_(None),
+                KnowledgeBase.tenant_id == tenant_id,
+                KnowledgeBase.status == "active",
             )
         )
         terms = search_tokens(query)

@@ -1,5 +1,8 @@
+import asyncio
 import json
+import logging
 import time
+import uuid
 from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, HTTPException
@@ -18,9 +21,16 @@ from rag_scaffolding.models.entities import (
 )
 from rag_scaffolding.schemas.api import ChatRequest, OpenAIChatRequest
 from rag_scaffolding.services.access import can_access_app
-from rag_scaffolding.services.chat import answer_question
+from rag_scaffolding.services.chat import (
+    answer_question,
+    persist_prepared_answer,
+    prepare_answer_question,
+    prepared_citations,
+    stream_prepared_answer,
+)
 
 router = APIRouter(tags=["chat"])
+logger = logging.getLogger(__name__)
 
 
 async def _app_by_id(session: SessionDep, principal: PrincipalDep, app_id: str) -> RagApp:
@@ -40,7 +50,7 @@ async def native_chat(
 ) -> StreamingResponse:
     app = await _app_by_id(session, principal, payload.app_id)
     try:
-        result = await answer_question(
+        prepared = await prepare_answer_question(
             session,
             tenant_id=principal.tenant_id,
             user_id=principal.user_id,
@@ -52,15 +62,37 @@ async def native_chat(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     async def events() -> AsyncIterator[str]:
-        yield _sse("retrieval", {"citations": [item.model_dump() for item in result.citations]})
-        for word in result.answer.split(" "):
-            yield _sse("token", {"content": word + " "})
-        yield _sse(
-            "done",
-            {"conversation_id": result.conversation_id, "message_id": result.message_id},
-        )
+        citations = prepared_citations(prepared)
+        yield _sse("retrieval", {"citations": [item.model_dump() for item in citations]})
+        answer_parts: list[str] = []
+        try:
+            async for content in stream_prepared_answer(prepared):
+                answer_parts.append(content)
+                yield _sse("token", {"content": content})
+            answer = "".join(answer_parts)
+            if not answer:
+                raise RuntimeError("Chat provider returned an empty response")
+            result = await persist_prepared_answer(session, prepared=prepared, answer=answer)
+            yield _sse(
+                "done",
+                {"conversation_id": result.conversation_id, "message_id": result.message_id},
+            )
+        except asyncio.CancelledError:
+            await session.rollback()
+            raise
+        except Exception:
+            await session.rollback()
+            logger.exception(
+                "chat_stream_failed",
+                extra={"tenant_id": principal.tenant_id, "app_id": app.id},
+            )
+            yield _sse("error", {"message": "回答生成失败，请稍后重试"})
 
-    return StreamingResponse(events(), media_type="text/event-stream")
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _sse(event: str, data: dict[str, object]) -> str:
@@ -87,16 +119,25 @@ async def openai_chat_completion(
     )
     if not question:
         raise HTTPException(status_code=400, detail="A user message is required")
-    result = await answer_question(
-        session,
-        tenant_id=principal.tenant_id,
-        user_id=principal.user_id,
-        app=app,
-        question=question,
+    last_user_index = max(
+        index for index, message in enumerate(payload.messages) if message.role.value == "user"
     )
-    completion_id = f"chatcmpl-{result.message_id}"
+    supplied_history = [
+        {"role": message.role.value, "content": message.content}
+        for message in payload.messages[max(0, last_user_index - 50) : last_user_index]
+        if message.role.value in {"user", "assistant"}
+    ]
     created = int(time.time())
     if not payload.stream:
+        result = await answer_question(
+            session,
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            app=app,
+            question=question,
+            supplied_history=supplied_history,
+        )
+        completion_id = f"chatcmpl-{result.message_id}"
         return JSONResponse(
             {
                 "id": completion_id,
@@ -115,26 +156,64 @@ async def openai_chat_completion(
             }
         )
 
+    prepared = await prepare_answer_question(
+        session,
+        tenant_id=principal.tenant_id,
+        user_id=principal.user_id,
+        app=app,
+        question=question,
+        supplied_history=supplied_history,
+    )
+    completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+
     async def chunks() -> AsyncIterator[str]:
-        for word in result.answer.split(" "):
-            body = {
+        answer_parts: list[str] = []
+        try:
+            async for content in stream_prepared_answer(prepared):
+                answer_parts.append(content)
+                body = {
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": payload.model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": content},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+                yield f"data: {json.dumps(body, ensure_ascii=False)}\n\n"
+            answer = "".join(answer_parts)
+            if not answer:
+                raise RuntimeError("Chat provider returned an empty response")
+            await persist_prepared_answer(session, prepared=prepared, answer=answer)
+            final = {
                 "id": completion_id,
                 "object": "chat.completion.chunk",
                 "created": created,
                 "model": payload.model,
-                "choices": [{"index": 0, "delta": {"content": word + " "}, "finish_reason": None}],
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
             }
-            yield f"data: {json.dumps(body, ensure_ascii=False)}\n\n"
-        final = {
-            "id": completion_id,
-            "object": "chat.completion.chunk",
-            "created": created,
-            "model": payload.model,
-            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-        }
-        yield f"data: {json.dumps(final)}\n\ndata: [DONE]\n\n"
+            yield f"data: {json.dumps(final)}\n\ndata: [DONE]\n\n"
+        except asyncio.CancelledError:
+            await session.rollback()
+            raise
+        except Exception:
+            await session.rollback()
+            logger.exception(
+                "openai_chat_stream_failed",
+                extra={"tenant_id": principal.tenant_id, "app_id": app.id},
+            )
+            error = {"error": {"message": "Chat generation failed", "type": "server_error"}}
+            yield f"data: {json.dumps(error)}\n\ndata: [DONE]\n\n"
 
-    return StreamingResponse(chunks(), media_type="text/event-stream")
+    return StreamingResponse(
+        chunks(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/messages/{message_id}/citations")

@@ -64,6 +64,7 @@ export interface KnowledgeBase {
   description: string;
   embedding_profile_id: string | null;
   status: string;
+  chunk_strategy: string;
   chunk_size: number;
   chunk_overlap: number;
   created_at: string;

@@ -1,6 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
+from cryptography.fernet import Fernet
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -34,13 +35,52 @@ class Settings(BaseSettings):
     oidc_client_secret: str | None = None
     oidc_redirect_uri: str = "http://localhost:8000/api/v1/auth/oidc/callback"
     frontend_url: str = "http://localhost:3000"
+    plugin_modules: list[str] = Field(default_factory=list)
 
     otel_endpoint: str | None = None
     auto_create_schema: bool = True
     eager_tasks: bool = False
+    outbox_poll_seconds: float = Field(default=1.0, gt=0, le=60)
+    outbox_batch_size: int = Field(default=100, ge=1, le=1000)
+    outbox_retention_days: int = Field(default=7, ge=1, le=365)
     max_upload_mb: int = 50
     crawl_max_pages: int = 100
     crawl_max_depth: int = 2
+
+
+_DEVELOPMENT_SECRET_KEYS = {
+    "development-secret-key-change-before-production",
+    "development-only-change-this-secret-key",
+}
+
+
+def validate_runtime_settings(settings: Settings) -> None:
+    if settings.env != "production":
+        return
+
+    errors: list[str] = []
+    if len(settings.secret_key) < 32 or settings.secret_key in _DEVELOPMENT_SECRET_KEYS:
+        errors.append("RAG_SECRET_KEY must be a non-default value with at least 32 characters")
+    if not settings.encryption_key:
+        errors.append("RAG_ENCRYPTION_KEY is required")
+    else:
+        try:
+            Fernet(settings.encryption_key.encode())
+        except (TypeError, ValueError):
+            errors.append("RAG_ENCRYPTION_KEY must be a valid Fernet key")
+    if settings.database_url.startswith("sqlite"):
+        errors.append("RAG_DATABASE_URL must use PostgreSQL")
+    if settings.auto_create_schema:
+        errors.append("RAG_AUTO_CREATE_SCHEMA must be false")
+    if "*" in settings.cors_origins:
+        errors.append("RAG_CORS_ORIGINS cannot contain '*' when credentials are enabled")
+    if not settings.frontend_url.startswith("https://"):
+        errors.append("RAG_FRONTEND_URL must use HTTPS")
+    if bool(settings.oidc_issuer) != bool(settings.oidc_client_id):
+        errors.append("RAG_OIDC_ISSUER and RAG_OIDC_CLIENT_ID must be configured together")
+
+    if errors:
+        raise RuntimeError("Invalid production configuration: " + "; ".join(errors))
 
 
 @lru_cache

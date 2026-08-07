@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: write
+  packages: write
+  attestations: write
+  id-token: write
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: api
+            dockerfile: apps/api/Dockerfile
+            target: api
+          - component: worker
+            dockerfile: apps/api/Dockerfile
+            target: worker
+          - component: web
+            dockerfile: apps/web/Dockerfile
+            target: ""
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          push: true
+          tags: ghcr.io/zhangshoupeng/rag-scaffolding-${{ matrix.component }}:${{ github.ref_name }}
+          platforms: linux/amd64
+          provenance: mode=max
+          sbom: true
+
+  artifacts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: azure/setup-helm@v5
+        if: ${{ hashFiles('deploy/helm/**') != '' }}
+      - name: Package Helm chart
+        if: ${{ hashFiles('deploy/helm/**') != '' }}
+        run: |
+          mkdir -p dist
+          version="${GITHUB_REF_NAME#v}"
+          helm lint deploy/helm/rag-scaffolding
+          helm package deploy/helm/rag-scaffolding --version "$version" --app-version "$version" --destination dist
+      - name: Package source template
+        run: |
+          mkdir -p dist
+          git archive --format=tar.gz --prefix=rag-scaffolding/ -o dist/rag-scaffolding-${GITHUB_REF_NAME}.tar.gz HEAD
+      - uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/rag-scaffolding-${{ github.ref_name }}.spdx.json
+          upload-artifact: false
+      - uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          files: dist/*

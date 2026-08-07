@@ -1,5 +1,11 @@
 from rag_scaffolding.services.retrieval import RetrievedChunk, _rrf
-from rag_scaffolding.services.text import chunk_text, search_tokens
+from rag_scaffolding.services.text import (
+    TextChunk,
+    chunk_text,
+    register_chunking_strategy,
+    resolve_chunking_strategy,
+    search_tokens,
+)
 
 
 def result(chunk_id: str, score: float) -> RetrievedChunk:
@@ -32,3 +38,17 @@ def test_rrf_rewards_items_returned_by_both_retrievers() -> None:
     assert combined[0].chunk_id == "both"
     assert combined[0].dense_score == 0.7
     assert combined[0].lexical_score == 0.8
+
+
+def test_custom_chunking_strategy_can_be_registered() -> None:
+    class WholeDocumentStrategy:
+        def chunk(self, text: str, *, chunk_size: int, overlap: int) -> list[TextChunk]:
+            del chunk_size, overlap
+            return [TextChunk(0, text, text, 1, "custom", None)]
+
+    register_chunking_strategy("whole_document_test", WholeDocumentStrategy())
+    chunks = resolve_chunking_strategy("whole_document_test").chunk(
+        "custom content", chunk_size=512, overlap=80
+    )
+    assert chunks[0].content == "custom content"
+    assert chunks[0].section == "custom"

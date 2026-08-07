@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { api, ApiError, formatApiErrorDetail } from "@/lib/api";
+import { api, ApiError, formatApiErrorDetail, streamChat } from "@/lib/api";
 
 describe("api", () => {
   afterEach(() => {
@@ -54,5 +54,27 @@ describe("api", () => {
     await expect(api("/auth/login")).rejects.toEqual(
       new ApiError(422, "email: invalid email"),
     );
+  });
+
+  it("surfaces an error event from a chat stream", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response('event: error\ndata: {"message":"模型服务不可用"}\n\n', {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+        ),
+    );
+
+    await expect(
+      streamChat("app-1", "question", null, {
+        onToken: vi.fn(),
+        onCitations: vi.fn(),
+        onDone: vi.fn(),
+      }),
+    ).rejects.toEqual(new ApiError(500, "模型服务不可用"));
   });
 });

@@ -2,15 +2,49 @@
 
 面向企业文档问答的工程化 RAG 平台脚手架。它不是单次演示链路，而是一套包含数据摄取、混合检索、引用问答、多租户权限、离线评测和生产部署资产的可扩展基线。
 
+<!-- scaffold:generated-profile -->
+
+<!-- scaffold:template-source:start -->
+## Generate A Project
+
+本仓库本身是可运行参考实现，也是 Copier 模板。使用交互式问答生成新项目：
+
+```bash
+uvx --from copier copier copy --trust \
+  https://github.com/zhangshoupeng/rag_scaffolding.git ./my-rag
+```
+
+可配置项目/包名、环境变量前缀、镜像仓库、端口和许可证，并可裁剪 Web、ClamAV、Helm 与本地观测栈。生成项目保留 `.copier-answers.yml`，模板发布新版本后可在干净的 Git 工作区执行 `copier update --trust`。
+
+也可以从已安装的 API 包使用统一命令：
+
+```bash
+uv run --package rag-scaffolding-api rag-scaffold init ./my-rag
+uv run --package rag-scaffolding-api rag-scaffold doctor
+```
+<!-- scaffold:template-source:end -->
+
 ## Included
 
 - 多租户、本地账号、OIDC、RBAC、知识库授权基础模型和 PostgreSQL RLS
 - PDF、Office、Markdown、HTML、文本与图片 OCR 摄取，原文件保存到 S3/MinIO
-- 持久化 Celery 任务、幂等重试、文档版本和原子索引切换
+<!-- scaffold:clamav:start -->
+- ClamAV 上传文件扫描
+<!-- scaffold:clamav:end -->
+- Transactional outbox、Celery 幂等重试、文档版本和原子索引切换
 - PostgreSQL 全文检索、可插拔 pgvector/Qdrant/Milvus/OpenSearch 向量检索、RRF 融合与可选 Rerank
 - Provider-neutral Chat、Embedding、Rerank 接口和 OpenAI-compatible API
 - 流式问答、结构化引用、用户反馈、检索评测与审计事件
-- Next.js 管理工作台、Docker Compose、Helm 和 OpenTelemetry
+<!-- scaffold:web:start -->
+- Next.js 管理工作台
+<!-- scaffold:web:end -->
+- Docker Compose 和 OpenTelemetry 埋点
+<!-- scaffold:helm:start -->
+- Kubernetes Helm Chart
+<!-- scaffold:helm:end -->
+<!-- scaffold:observability:start -->
+- 本地 OpenTelemetry Collector、Prometheus、Tempo 和 Grafana
+<!-- scaffold:observability:end -->
 
 ## Quick Start
 
@@ -23,7 +57,10 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-打开 <http://localhost:3000> 初始化首个租户。进入“组织与权限”可以创建/切换租户、邀请成员、调整角色、按知识库授权 viewer、管理 API Key 和查看审计日志。API 文档位于 <http://localhost:8000/api/v1/docs>，MinIO 控制台位于 <http://localhost:9001>。
+`make doctor` 检查本机工具、Compose、端口和密钥；`make migrate` 执行本地迁移，`EMAIL=owner@example.com make seed` 可非 UI 初始化。
+
+<!-- scaffold:web:start -->
+打开 <http://localhost:3000> 初始化首个租户。进入“组织与权限”可以创建/切换租户、邀请成员、调整角色、按知识库授权 viewer、管理 API Key 和查看审计日志。
 
 如果在 WSL 中运行且 Windows 无法访问 `localhost`，不要复用旧的 WSL IP。执行下面的命令获取当前地址，或直接打开 Web 工作台：
 
@@ -31,7 +68,11 @@ docker compose up --build -d
 make urls
 make open-web
 ```
+<!-- scaffold:web:end -->
 
+没有启用 Web 时，可运行 `rag-scaffold seed --email owner@example.com` 创建首个租户。API 文档位于 <http://localhost:8000/api/v1/docs>，MinIO 控制台位于 <http://localhost:9001>。
+
+<!-- scaffold:observability:start -->
 开启本地观测栈：
 
 ```bash
@@ -39,19 +80,24 @@ RAG_OTEL_ENDPOINT=http://otel-collector:4317 docker compose --profile observabil
 ```
 
 Grafana 使用 <http://localhost:3001>，Prometheus 使用 <http://localhost:9090>。
+<!-- scaffold:observability:end -->
 
 ## Local Development
 
 ```bash
 uv sync --package rag-scaffolding-api --extra dev
+<!-- scaffold:web:start -->
 cd apps/web && npm install
+<!-- scaffold:web:end -->
 
 # Terminal 1: lightweight SQLite development API
 RAG_DATABASE_URL=sqlite+aiosqlite:///./rag.db \
   uv run uvicorn rag_scaffolding.main:app --reload --app-dir apps/api/src
 
+<!-- scaffold:web:start -->
 # Terminal 2
 cd apps/web && npm run dev
+<!-- scaffold:web:end -->
 ```
 
 SQLite 模式用于 UI 和单元测试，不包含 PostgreSQL RLS、全文索引和 HNSW 性能特性。生产行为必须在 Compose 或 PostgreSQL 集成环境中验证。
@@ -59,8 +105,8 @@ SQLite 模式用于 UI 和单元测试，不包含 PostgreSQL RLS、全文索引
 ## Main Flow
 
 1. 创建知识库，可选绑定不可变的 Embedding Profile。
-2. 上传文件或提交公开 URL。API 保存原始输入并创建幂等摄取任务。
-3. Worker 扫描、解析、切片、Embedding 和索引，新版本全部成功后才切为 active。
+2. 上传文件或提交公开 URL。API 保存原始输入并创建幂等摄取任务；已有文件可上传新版本，URL 文档可重新抓取。
+3. Worker 扫描、解析、切片、Embedding 和索引，新版本全部成功后才切为 active；URL 内容未变化时复用已有版本。
 4. 创建 RAG App，绑定同一 Embedding Profile 下的知识库、Prompt 和模型配置。
 5. 发布应用，通过 Web 调试台、原生 SSE 或 `/v1/chat/completions` 调用。
 6. 使用评测集比较检索配置版本，通过引用和用户反馈定位问题。
@@ -82,29 +128,45 @@ Compose 会用 `RAG_APP_PASSWORD` 创建非表所有者的 `rag_app` 运行账�
 - 向量库是租户级配置，Embedding Profile 绑定向量库、维度、距离度量和索引参数。
 - PostgreSQL 始终保存文档、Chunk 文本和权限元数据；选择外部向量库时，只有向量与过滤字段写入外部集合。
 - 向量适配器统一实现建索引、批量写入、过滤检索、按文档版本删除和健康检查。
+- `RAG_PLUGIN_MODULES` 可加载业务扩展模块，注册文档解析器、命名切片策略或对象存储实现。
 
 国内模型网关可通过各厂商兼容地址或企业统一网关接入；仓库不写死供应商、模型名和价格。向量库配置与支持矩阵见 [Vector Stores](docs/vector-stores.md)。
 
 ## APIs
 
 - 管理 API：`/api/v1/tenants`、`/api/v1/members`、`/api/v1/knowledge-bases/{id}/grants`、`/api/v1/audit-events`、`/api/v1/auth/api-keys`，以及 `/api/v1/knowledge-bases`、`/documents`、`/providers`、`/vector-backends`、`/rag-apps`、`/evaluation-datasets`
-- 原生流式问答：`POST /api/v1/chat`，事件为 `retrieval`、`token`、`done`
+- 文档版本：`GET /api/v1/documents/{id}/versions`、`POST /api/v1/documents/{id}/versions/upload`、`POST /api/v1/documents/{id}/refresh`
+- 原生流式问答：`POST /api/v1/chat`，事件为 `retrieval`、`token`、`done`、`error`；配置模型时 `token` 直接来自 Provider 流
 - 兼容接口：`POST /v1/chat/completions`，`model` 使用已发布 RAG App 的 slug
 - 完整引用：`GET /api/v1/messages/{message_id}/citations`
 - 健康检查：`/health/live`、`/health/ready`
 
 API Key 只在创建时返回一次，数据库仅保存 SHA-256 摘要。浏览器使用 HttpOnly Session Cookie。
 
+原生聊天通过 `conversation_id` 续接历史消息，`retrieval_config.history_messages` 控制进入模型上下文的最近消息数，默认 12、最大 50。OpenAI-compatible 接口使用请求中最后一条用户消息之前的 `user`/`assistant` 消息作为历史上下文。
+
+删除文档或知识库后，active version 会在请求内立即失效。API 在同一数据库事务写入 outbox，独立 dispatcher 至少一次派发任务，因此 Redis 在提交瞬间不可用也不会丢任务。Worker 随后幂等清理对象存储原文件、外部向量、Chunk 和关联引用。
+
 ## Production
 
-Helm Chart 位于 `deploy/helm/rag-scaffolding`。生产环境必须提供：
+<!-- scaffold:helm:start -->
+Helm Chart 位于 `deploy/helm/rag-scaffolding`。
+<!-- scaffold:helm:end -->
+生产环境必须提供：
 
 - PostgreSQL 17 + pgvector，迁移账号与非表所有者运行账号分离
-- Redis、S3-compatible Object Storage、ClamAV 和外部模型服务
+- Redis、S3-compatible Object Storage 和外部模型服务
+<!-- scaffold:clamav:start -->
+- ClamAV 文件扫描服务
+<!-- scaffold:clamav:end -->
+<!-- scaffold:helm:start -->
 - 名为 `rag-scaffolding-secrets` 的 Kubernetes Secret，键名见 `values.yaml`
+<!-- scaffold:helm:end -->
 - Ingress TLS、OIDC issuer/client、稳定的 `RAG_SECRET_KEY` 和 Fernet `RAG_ENCRYPTION_KEY`
 
 数据库运行账号不能拥有表，否则 PostgreSQL 表所有者会绕过普通 RLS。部署后用两个租户的真实运行账号执行隔离测试。
+
+API 和 Worker 在 `RAG_ENV=production` 时会拒绝默认 JWT 密钥、空或非法 Fernet 密钥、SQLite、自动建表、非 HTTPS 前端地址和通配 CORS。迁移进程只读取数据库配置，不触发运行时校验。
 
 ## Quality Commands
 
@@ -112,7 +174,21 @@ Helm Chart 位于 `deploy/helm/rag-scaffolding`。生产环境必须提供：
 make lint
 make test
 docker compose config --quiet
+<!-- scaffold:helm:start -->
 helm lint deploy/helm/rag-scaffolding
+<!-- scaffold:helm:end -->
 ```
+
+CI 还会从空 PostgreSQL 运行迁移，用非 owner 账号执行双租户 RLS 测试，并生成默认/最小两套 Copier 项目。
+
+推送 `vX.Y.Z` tag 会构建并发布 API、Worker
+<!-- scaffold:web:start -->
+、Web
+<!-- scaffold:web:end -->
+镜像，附带 BuildKit provenance/SBOM，同时创建 GitHub Release并上传源码模板、SPDX JSON
+<!-- scaffold:helm:start -->
+和 Helm Chart
+<!-- scaffold:helm:end -->
+。
 
 详细边界和数据流见 [Architecture](docs/architecture.md)，安全要求见 [Security](SECURITY.md)。

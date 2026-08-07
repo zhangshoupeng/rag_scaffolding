@@ -3,13 +3,13 @@ fullnameOverride: ""
 
 image:
   api:
-    repository: ghcr.io/example/rag-scaffolding-api
+    repository: ghcr.io/zhangshoupeng/rag-scaffolding-api
     tag: "0.1.0"
   worker:
-    repository: ghcr.io/example/rag-scaffolding-worker
+    repository: ghcr.io/zhangshoupeng/rag-scaffolding-worker
     tag: "0.1.0"
   web:
-    repository: ghcr.io/example/rag-scaffolding-web
+    repository: ghcr.io/zhangshoupeng/rag-scaffolding-web
     tag: "0.1.0"
   pullPolicy: IfNotPresent
 
@@ -17,6 +17,7 @@ replicaCount:
   api: 2
   web: 2
   worker: 2
+  dispatcher: 1
 
 config:
   environment: production
@@ -64,6 +65,9 @@ resources:
   worker:
     requests: { cpu: "1", memory: 2Gi }
     limits: { cpu: "4", memory: 8Gi }
+  dispatcher:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { cpu: 250m, memory: 256Mi }
 
 autoscaling:
   enabled: true

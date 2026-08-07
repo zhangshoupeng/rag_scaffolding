@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass
+from typing import Protocol
 
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_]+|[\u3400-\u9fff]|[^\s]", re.UNICODE)
 CJK_PATTERN = re.compile(r"[\u3400-\u9fff]")
@@ -47,7 +48,40 @@ class _TokenSpan:
     section: str | None
 
 
+class ChunkingStrategy(Protocol):
+    def chunk(self, text: str, *, chunk_size: int, overlap: int) -> list[TextChunk]: ...
+
+
+class TokenWindowChunkingStrategy:
+    def chunk(self, text: str, *, chunk_size: int, overlap: int) -> list[TextChunk]:
+        return _token_window_chunks(text, chunk_size=chunk_size, overlap=overlap)
+
+
+_chunking_strategies: dict[str, ChunkingStrategy] = {"token_window": TokenWindowChunkingStrategy()}
+
+
+def register_chunking_strategy(name: str, strategy: ChunkingStrategy) -> None:
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", name):
+        raise ValueError(
+            "Chunking strategy name must use lowercase letters, digits, and underscores"
+        )
+    _chunking_strategies[name] = strategy
+
+
+def resolve_chunking_strategy(name: str) -> ChunkingStrategy:
+    try:
+        return _chunking_strategies[name]
+    except KeyError as exc:
+        raise ValueError(f"Unknown chunking strategy: {name}") from exc
+
+
 def chunk_text(text: str, *, chunk_size: int = 512, overlap: int = 80) -> list[TextChunk]:
+    return resolve_chunking_strategy("token_window").chunk(
+        text, chunk_size=chunk_size, overlap=overlap
+    )
+
+
+def _token_window_chunks(text: str, *, chunk_size: int, overlap: int) -> list[TextChunk]:
     units: list[_TokenSpan] = []
     current_section: str | None = None
     offset = 0

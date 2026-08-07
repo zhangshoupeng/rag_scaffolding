@@ -1,10 +1,19 @@
+from collections.abc import Callable
 from functools import lru_cache
+from typing import Protocol
 
 import boto3
 from botocore.client import BaseClient
 from botocore.exceptions import ClientError
 
 from rag_scaffolding.core.config import get_settings
+
+
+class ObjectStoreBackend(Protocol):
+    def put(self, key: str, data: bytes, content_type: str) -> None: ...
+    def get(self, key: str) -> bytes: ...
+    def delete(self, key: str) -> None: ...
+    def presigned_get(self, key: str, expires: int = 300) -> str: ...
 
 
 class ObjectStore:
@@ -44,6 +53,15 @@ class ObjectStore:
         )
 
 
+_object_store_factory: Callable[[], ObjectStoreBackend] = ObjectStore
+
+
+def register_object_store(factory: Callable[[], ObjectStoreBackend]) -> None:
+    global _object_store_factory
+    _object_store_factory = factory
+    get_object_store.cache_clear()
+
+
 @lru_cache
-def get_object_store() -> ObjectStore:
-    return ObjectStore()
+def get_object_store() -> ObjectStoreBackend:
+    return _object_store_factory()
