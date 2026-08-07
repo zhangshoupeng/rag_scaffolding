@@ -1,0 +1,81 @@
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  api:
+    repository: ghcr.io/example/rag-scaffolding-api
+    tag: "0.1.0"
+  worker:
+    repository: ghcr.io/example/rag-scaffolding-worker
+    tag: "0.1.0"
+  web:
+    repository: ghcr.io/example/rag-scaffolding-web
+    tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+replicaCount:
+  api: 2
+  web: 2
+  worker: 2
+
+config:
+  environment: production
+  databaseUrl: postgresql+asyncpg://rag@postgres.example.internal:5432/rag
+  redisUrl: redis://redis.example.internal:6379/0
+  s3Endpoint: https://s3.example.internal
+  s3Region: us-east-1
+  s3Bucket: rag-documents
+  frontendUrl: https://rag.example.com
+  corsOrigins: '["https://rag.example.com"]'
+  otelEndpoint: http://otel-collector.observability:4317
+  clamavHost: clamav.security
+  oidcIssuer: ""
+  oidcClientId: ""
+
+secrets:
+  existingSecret: rag-scaffolding-secrets
+  secretKeyKey: secret-key
+  encryptionKeyKey: encryption-key
+  databaseUrlKey: database-url
+  migrationDatabaseUrlKey: migration-database-url
+  redisUrlKey: redis-url
+  s3AccessKeyKey: s3-access-key
+  s3SecretKeyKey: s3-secret-key
+  oidcClientSecretKey: oidc-client-secret
+
+service:
+  apiPort: 8000
+  webPort: 3000
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations: {}
+  host: rag.example.com
+  tls: []
+
+resources:
+  api:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "2", memory: 2Gi }
+  web:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "1", memory: 1Gi }
+  worker:
+    requests: { cpu: "1", memory: 2Gi }
+    limits: { cpu: "4", memory: 8Gi }
+
+autoscaling:
+  enabled: true
+  api:
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  worker:
+    minReplicas: 2
+    maxReplicas: 20
+    targetCPUUtilizationPercentage: 75
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1

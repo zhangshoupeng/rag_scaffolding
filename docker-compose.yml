@@ -1,0 +1,171 @@
+name: rag-scaffolding
+
+x-api-env: &api-env
+  RAG_ENV: development
+  RAG_AUTO_CREATE_SCHEMA: "false"
+  RAG_DATABASE_URL: postgresql+asyncpg://rag_app:${RAG_APP_PASSWORD:-rag-app-development}@postgres:5432/rag
+  RAG_REDIS_URL: redis://redis:6379/0
+  RAG_S3_ENDPOINT: http://minio:9000
+  RAG_S3_ACCESS_KEY: rag
+  RAG_S3_SECRET_KEY: rag-scaffolding
+  RAG_S3_BUCKET: rag-documents
+  RAG_SECRET_KEY: ${RAG_SECRET_KEY:-development-only-change-this-secret-key}
+  RAG_ENCRYPTION_KEY: ${RAG_ENCRYPTION_KEY:-}
+  RAG_CLAMAV_HOST: clamav
+  RAG_CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000"]'
+  RAG_FRONTEND_URL: http://localhost:3000
+  RAG_OTEL_ENDPOINT: ${RAG_OTEL_ENDPOINT:-}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: rag
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${RAG_DB_PASSWORD:-rag}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    ports: ["5432:5432"]
+
+  redis:
+    image: redis:8-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: rag
+      MINIO_ROOT_PASSWORD: rag-scaffolding
+    volumes:
+      - minio-data:/data
+    ports: ["9000:9000", "9001:9001"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  clamav:
+    image: clamav/clamav-debian:stable
+    volumes:
+      - clamav-data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/clamdcheck.sh"]
+      interval: 20s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: api
+    environment:
+      <<: *api-env
+      RAG_DATABASE_URL: postgresql+asyncpg://rag:${RAG_DB_PASSWORD:-rag}@postgres:5432/rag
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  db-bootstrap:
+    image: pgvector/pgvector:pg17
+    environment:
+      PGPASSWORD: ${RAG_DB_PASSWORD:-rag}
+      RAG_APP_PASSWORD: ${RAG_APP_PASSWORD:-rag-app-development}
+    command:
+      ["sh", "-c", "psql -h postgres -U rag -d rag --set=app_password=\"$${RAG_APP_PASSWORD}\" -f /bootstrap.sql"]
+    volumes:
+      - ./deploy/postgres/bootstrap-app-role.sql:/bootstrap.sql:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: api
+    environment: *api-env
+    ports: ["8000:8000"]
+    depends_on:
+      db-bootstrap: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      minio: { condition: service_healthy }
+      clamav: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: worker
+    environment: *api-env
+    command: ["celery", "-A", "rag_scaffolding.worker:celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
+    depends_on:
+      db-bootstrap: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      minio: { condition: service_healthy }
+      clamav: { condition: service_healthy }
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        RAG_API_PROXY_TARGET: http://api:8000
+    ports: ["3000:3000"]
+    depends_on:
+      api: { condition: service_healthy }
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    profiles: ["observability"]
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otel/config.yaml:ro
+    ports: ["4317:4317", "8889:8889"]
+
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: ["observability"]
+    volumes:
+      - ./observability/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+
+  tempo:
+    image: grafana/tempo:latest
+    profiles: ["observability"]
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml:ro
+
+  grafana:
+    image: grafana/grafana:latest
+    profiles: ["observability"]
+    ports: ["3001:3000"]
+    volumes:
+      - ./observability/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+
+volumes:
+  postgres-data:
+  redis-data:
+  minio-data:
+  clamav-data:

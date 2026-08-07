@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "rag.fullname" . }}
+  labels:
+    {{- include "rag.labels" . | nindent 4 }}
+data:
+  RAG_ENV: {{ .Values.config.environment | quote }}
+  RAG_AUTO_CREATE_SCHEMA: "false"
+  RAG_S3_ENDPOINT: {{ .Values.config.s3Endpoint | quote }}
+  RAG_S3_REGION: {{ .Values.config.s3Region | quote }}
+  RAG_S3_BUCKET: {{ .Values.config.s3Bucket | quote }}
+  RAG_FRONTEND_URL: {{ .Values.config.frontendUrl | quote }}
+  RAG_CORS_ORIGINS: {{ .Values.config.corsOrigins | quote }}
+  RAG_OTEL_ENDPOINT: {{ .Values.config.otelEndpoint | quote }}
+  RAG_CLAMAV_HOST: {{ .Values.config.clamavHost | quote }}
+  RAG_OIDC_ISSUER: {{ .Values.config.oidcIssuer | quote }}
+  RAG_OIDC_CLIENT_ID: {{ .Values.config.oidcClientId | quote }}
+
