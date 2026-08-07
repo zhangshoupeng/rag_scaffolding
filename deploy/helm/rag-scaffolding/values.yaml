@@ -4,13 +4,13 @@ fullnameOverride: ""
 image:
   api:
     repository: ghcr.io/zhangshoupeng/rag-scaffolding-api
-    tag: "0.1.0"
+    tag: "0.2.0"
   worker:
     repository: ghcr.io/zhangshoupeng/rag-scaffolding-worker
-    tag: "0.1.0"
+    tag: "0.2.0"
   web:
     repository: ghcr.io/zhangshoupeng/rag-scaffolding-web
-    tag: "0.1.0"
+    tag: "0.2.0"
   pullPolicy: IfNotPresent
 
 replicaCount:
@@ -26,12 +26,22 @@ config:
   s3Endpoint: https://s3.example.internal
   s3Region: us-east-1
   s3Bucket: rag-documents
+  s3ConnectTimeoutSeconds: 5
+  s3ReadTimeoutSeconds: 30
+  s3MaxAttempts: 3
   frontendUrl: https://rag.example.com
   corsOrigins: '["https://rag.example.com"]'
   otelEndpoint: http://otel-collector.observability:4317
   clamavHost: clamav.security
   oidcIssuer: ""
   oidcClientId: ""
+  quotas:
+    members: 100
+    knowledgeBases: 100
+    documents: 10000
+    ragApps: 100
+    storageBytes: 10737418240
+    chatRequestsPerMinute: 120
 
 secrets:
   existingSecret: rag-scaffolding-secrets

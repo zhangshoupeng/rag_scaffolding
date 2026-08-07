@@ -337,6 +337,23 @@ class RagAppResponse(ORMModel):
     created_at: datetime
 
 
+class QuotaValues(BaseModel):
+    members: int
+    knowledge_bases: int
+    documents: int
+    rag_apps: int
+    storage_bytes: int
+
+
+class QuotaLimits(QuotaValues):
+    chat_requests_per_minute: int
+
+
+class TenantUsageResponse(BaseModel):
+    usage: QuotaValues
+    limits: QuotaLimits
+
+
 class PublishRequest(BaseModel):
     published: bool = True
 

@@ -10,10 +10,18 @@ data:
   RAG_S3_ENDPOINT: {{ .Values.config.s3Endpoint | quote }}
   RAG_S3_REGION: {{ .Values.config.s3Region | quote }}
   RAG_S3_BUCKET: {{ .Values.config.s3Bucket | quote }}
+  RAG_S3_CONNECT_TIMEOUT_SECONDS: {{ .Values.config.s3ConnectTimeoutSeconds | quote }}
+  RAG_S3_READ_TIMEOUT_SECONDS: {{ .Values.config.s3ReadTimeoutSeconds | quote }}
+  RAG_S3_MAX_ATTEMPTS: {{ .Values.config.s3MaxAttempts | quote }}
+  RAG_QUOTA_MEMBERS: {{ .Values.config.quotas.members | quote }}
+  RAG_QUOTA_KNOWLEDGE_BASES: {{ .Values.config.quotas.knowledgeBases | quote }}
+  RAG_QUOTA_DOCUMENTS: {{ .Values.config.quotas.documents | quote }}
+  RAG_QUOTA_RAG_APPS: {{ .Values.config.quotas.ragApps | quote }}
+  RAG_QUOTA_STORAGE_BYTES: {{ .Values.config.quotas.storageBytes | quote }}
+  RAG_QUOTA_CHAT_REQUESTS_PER_MINUTE: {{ .Values.config.quotas.chatRequestsPerMinute | quote }}
   RAG_FRONTEND_URL: {{ .Values.config.frontendUrl | quote }}
   RAG_CORS_ORIGINS: {{ .Values.config.corsOrigins | quote }}
   RAG_OTEL_ENDPOINT: {{ .Values.config.otelEndpoint | quote }}
   RAG_CLAMAV_HOST: {{ .Values.config.clamavHost | quote }}
   RAG_OIDC_ISSUER: {{ .Values.config.oidcIssuer | quote }}
   RAG_OIDC_CLIENT_ID: {{ .Values.config.oidcClientId | quote }}
-

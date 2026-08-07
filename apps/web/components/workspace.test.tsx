@@ -28,7 +28,28 @@ const principal = {
 
 describe("Workspace", () => {
   beforeEach(() => {
-    vi.mocked(api).mockImplementation(async () => [] as never);
+    vi.mocked(api).mockImplementation(
+      async (path) =>
+        (path === "/usage"
+          ? {
+              usage: {
+                members: 1,
+                knowledge_bases: 0,
+                documents: 0,
+                rag_apps: 0,
+                storage_bytes: 0,
+              },
+              limits: {
+                members: 100,
+                knowledge_bases: 100,
+                documents: 10000,
+                rag_apps: 100,
+                storage_bytes: 10 * 1024 * 1024 * 1024,
+                chat_requests_per_minute: 120,
+              },
+            }
+          : []) as never,
+    );
   });
 
   it("guides an empty tenant to the first configuration step", async () => {

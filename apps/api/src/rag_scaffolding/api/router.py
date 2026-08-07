@@ -12,6 +12,7 @@ from rag_scaffolding.api.routes import (
     members,
     providers,
     tenants,
+    usage,
     vector_backends,
 )
 
@@ -28,3 +29,4 @@ api_router.include_router(chat.router)
 api_router.include_router(evaluations.router)
 api_router.include_router(members.router)
 api_router.include_router(audit.router)
+api_router.include_router(usage.router)

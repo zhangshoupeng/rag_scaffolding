@@ -195,6 +195,7 @@ class DocumentVersion(Base, TimestampMixin):
     version: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64), index=True)
     object_key: Mapped[str | None] = mapped_column(String(1000))
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[JobStatus] = mapped_column(Enum(JobStatus), default=JobStatus.queued)
     raw_text: Mapped[str | None] = mapped_column(Text)
     parsed_metadata: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)

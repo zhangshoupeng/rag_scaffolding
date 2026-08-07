@@ -3,11 +3,12 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import delete, func, select, update
 
-from rag_scaffolding.api.dependencies import AdminDep, PrincipalDep, SessionDep
+from rag_scaffolding.api.dependencies import AdminDep, PrincipalDep, SessionDep, SettingsDep
 from rag_scaffolding.core.security import hash_password
 from rag_scaffolding.models.entities import ApiKey, KnowledgeBaseGrant, Membership, TenantRole, User
 from rag_scaffolding.schemas.api import MemberInvite, MemberResponse, MemberRoleUpdate
 from rag_scaffolding.services.audit import record_audit
+from rag_scaffolding.services.quotas import enforce_resource_quotas
 
 router = APIRouter(prefix="/members", tags=["members"])
 
@@ -36,7 +37,10 @@ async def list_members(session: SessionDep, principal: PrincipalDep) -> list[Mem
 
 @router.post("", response_model=MemberResponse, status_code=status.HTTP_201_CREATED)
 async def invite_member(
-    payload: MemberInvite, session: SessionDep, principal: AdminDep
+    payload: MemberInvite,
+    session: SessionDep,
+    settings: SettingsDep,
+    principal: AdminDep,
 ) -> MemberResponse:
     email = str(payload.email).lower()
     user = await session.scalar(select(User).where(User.email == email))
@@ -58,6 +62,12 @@ async def invite_member(
     )
     if existing:
         raise HTTPException(status_code=409, detail="User is already a tenant member")
+    await enforce_resource_quotas(
+        session,
+        tenant_id=principal.tenant_id,
+        settings=settings,
+        increments={"members": 1},
+    )
     membership = Membership(
         tenant_id=principal.tenant_id,
         user_id=user.id,

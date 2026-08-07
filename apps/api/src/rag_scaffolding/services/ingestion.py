@@ -20,6 +20,7 @@ from rag_scaffolding.models.entities import (
 from rag_scaffolding.services.crawler import crawl
 from rag_scaffolding.services.parsers import parse_document as parse_with_registered_parser
 from rag_scaffolding.services.providers import embedding_provider
+from rag_scaffolding.services.quotas import enforce_resource_quotas
 from rag_scaffolding.services.storage import get_object_store
 from rag_scaffolding.services.text import resolve_chunking_strategy, search_tokens
 from rag_scaffolding.services.vector_stores import VectorRecord
@@ -127,6 +128,16 @@ async def process_ingestion(job_id: str, tenant_id: str | None = None) -> None:
                 job.progress = 1
                 await session.commit()
                 return
+
+            if document.source_type == "url":
+                source_bytes = len(text.encode())
+                await enforce_resource_quotas(
+                    session,
+                    tenant_id=job.tenant_id,
+                    settings=get_settings(),
+                    increments={"storage_bytes": source_bytes},
+                )
+                version.size_bytes = source_bytes
 
             version.raw_text = text
             version.parsed_metadata = {

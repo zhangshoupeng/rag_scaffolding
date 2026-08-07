@@ -4,6 +4,7 @@ from typing import Protocol
 
 import boto3
 from botocore.client import BaseClient
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from rag_scaffolding.core.config import get_settings
@@ -26,6 +27,11 @@ class ObjectStore:
             region_name=settings.s3_region,
             aws_access_key_id=settings.s3_access_key,
             aws_secret_access_key=settings.s3_secret_key,
+            config=Config(
+                connect_timeout=settings.s3_connect_timeout_seconds,
+                read_timeout=settings.s3_read_timeout_seconds,
+                retries={"max_attempts": settings.s3_max_attempts, "mode": "standard"},
+            ),
         )
 
     def ensure_bucket(self) -> None:

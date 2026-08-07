@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     s3_access_key: str = "rag"
     s3_secret_key: str = "rag-scaffolding"
     s3_bucket: str = "rag-documents"
+    s3_connect_timeout_seconds: int = Field(default=5, ge=1, le=60)
+    s3_read_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    s3_max_attempts: int = Field(default=3, ge=1, le=10)
     clamav_host: str | None = None
     clamav_port: int = 3310
 
@@ -46,6 +49,13 @@ class Settings(BaseSettings):
     max_upload_mb: int = 50
     crawl_max_pages: int = 100
     crawl_max_depth: int = 2
+
+    quota_members: int = Field(default=100, ge=0)
+    quota_knowledge_bases: int = Field(default=100, ge=0)
+    quota_documents: int = Field(default=10_000, ge=0)
+    quota_rag_apps: int = Field(default=100, ge=0)
+    quota_storage_bytes: int = Field(default=10 * 1024 * 1024 * 1024, ge=0)
+    quota_chat_requests_per_minute: int = Field(default=120, ge=0)
 
 
 _DEVELOPMENT_SECRET_KEYS = {

@@ -2004,6 +2004,59 @@ textarea:hover {
   color: var(--muted);
   font: 10px var(--font-mono);
 }
+.quota-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.quota-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.75fr) minmax(120px, 1.25fr);
+  align-items: center;
+  gap: 14px;
+}
+.quota-row > span {
+  display: flex;
+  min-width: 0;
+  justify-content: space-between;
+  gap: 8px;
+}
+.quota-row b {
+  font-size: 11px;
+}
+.quota-row small,
+.quota-rate {
+  color: var(--muted);
+  font: 10px var(--font-mono);
+}
+.quota-row small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quota-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #edf1ee;
+}
+.quota-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+.quota-rate {
+  margin-top: 18px;
+}
+@media (max-width: 440px) {
+  .quota-row {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+}
 .text-button {
   display: inline-flex;
   align-items: center;

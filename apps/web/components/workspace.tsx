@@ -12,7 +12,6 @@ import {
   ChevronDown,
   CircleAlert,
   CircleDot,
-  Clock3,
   Copy,
   Database,
   Eye,
@@ -29,8 +28,6 @@ import {
   Plus,
   Pencil,
   RefreshCw,
-  Search,
-  Send,
   ServerCog,
   ShieldCheck,
   ScrollText,
@@ -41,18 +38,10 @@ import {
   UserMinus,
   UserPlus,
 } from "lucide-react";
-import {
-  FormEvent,
-  ReactNode,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
-import { api, streamChat } from "@/lib/api";
+import { api } from "@/lib/api";
 import type {
-  Citation,
   ApiKeyCreated,
   ApiKeySummary,
   AuditEvent,
@@ -66,22 +55,24 @@ import type {
   Principal,
   Provider,
   RagApp,
+  TenantUsage,
   VectorBackend,
   VectorBackendType,
 } from "@/lib/types";
 
-type Notice = { tone: "success" | "error"; message: string };
-type Notify = (message: string, tone?: Notice["tone"]) => void;
-
-type View =
-  | "overview"
-  | "knowledge"
-  | "apps"
-  | "chat"
-  | "jobs"
-  | "evaluations"
-  | "organization"
-  | "settings";
+import { ChatView } from "./workspace/chat-view";
+import { JobsView } from "./workspace/jobs-view";
+import { Overview } from "./workspace/overview";
+import type { Notice, Notify, View } from "./workspace/types";
+import {
+  Empty,
+  errorMessage,
+  formatDate,
+  Loading,
+  Metric,
+  SectionTitle,
+  Status,
+} from "./workspace/ui";
 
 const navigation: Array<{
   id: View;
@@ -156,6 +147,7 @@ export function Workspace({
   const [embeddingProfiles, setEmbeddingProfiles] = useState<
     EmbeddingProfile[]
   >([]);
+  const [usage, setUsage] = useState<TenantUsage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -171,25 +163,32 @@ export function Workspace({
     setLoading(true);
     setError("");
     try {
-      const [kbData, appData, jobData, providerData, backendData, profileData] =
-        await Promise.all([
-          api<KnowledgeBase[]>("/knowledge-bases"),
-          api<RagApp[]>("/rag-apps"),
-          api<Job[]>("/jobs"),
-          api<Provider[]>("/providers"),
-          api<VectorBackend[]>("/vector-backends"),
-          api<EmbeddingProfile[]>("/providers/embedding-profiles"),
-        ]);
+      const [
+        kbData,
+        appData,
+        jobData,
+        providerData,
+        backendData,
+        profileData,
+        usageData,
+      ] = await Promise.all([
+        api<KnowledgeBase[]>("/knowledge-bases"),
+        api<RagApp[]>("/rag-apps"),
+        api<Job[]>("/jobs"),
+        api<Provider[]>("/providers"),
+        api<VectorBackend[]>("/vector-backends"),
+        api<EmbeddingProfile[]>("/providers/embedding-profiles"),
+        api<TenantUsage>("/usage"),
+      ]);
       setKnowledgeBases(kbData);
       setApps(appData);
       setJobs(jobData);
       setProviders(providerData);
       setVectorBackends(backendData);
       setEmbeddingProfiles(profileData);
+      setUsage(usageData);
     } catch (caught) {
-      setError(
-        caught instanceof Error ? caught.message : "工作区加载失败",
-      );
+      setError(caught instanceof Error ? caught.message : "工作区加载失败");
     } finally {
       setLoading(false);
     }
@@ -364,7 +363,9 @@ export function Workspace({
             <Loading />
           ) : (
             <>
-              {view === "overview" && <Overview {...shared} />}
+              {view === "overview" && usage && (
+                <Overview {...shared} usage={usage} />
+              )}
               {view === "knowledge" && <KnowledgeView {...shared} />}
               {view === "apps" && <AppsView {...shared} />}
               {view === "chat" && <ChatView apps={apps} />}
@@ -404,207 +405,6 @@ export function Workspace({
             </div>
           )}
         </main>
-      </div>
-    </div>
-  );
-}
-
-function Overview({
-  knowledgeBases,
-  apps,
-  jobs,
-  providers,
-  vectorBackends,
-  embeddingProfiles,
-  setView,
-}: {
-  knowledgeBases: KnowledgeBase[];
-  apps: RagApp[];
-  jobs: Job[];
-  providers: Provider[];
-  vectorBackends: VectorBackend[];
-  embeddingProfiles: EmbeddingProfile[];
-  setView: (view: View) => void;
-}) {
-  const ready = jobs.filter((job) => job.status === "ready").length;
-  const active = jobs.filter(
-    (job) => !["ready", "failed", "cancelled"].includes(job.status),
-  ).length;
-  const setupSteps: Array<{
-    title: string;
-    description: string;
-    done: boolean;
-    view: View;
-    action: string;
-  }> = [
-    {
-      title: "准备索引配置",
-      description: "选择模型服务、向量库并组合为向量模型配置",
-      done: embeddingProfiles.length > 0 || knowledgeBases.length > 0,
-      view: "settings",
-      action: "配置模型与向量库",
-    },
-    {
-      title: "创建知识库",
-      description: "确定切片大小，并绑定同一套索引配置",
-      done: knowledgeBases.length > 0,
-      view: "knowledge",
-      action: "创建知识库",
-    },
-    {
-      title: "添加文档",
-      description: "上传文件或抓取网页，等待摄取任务完成",
-      done: ready > 0,
-      view: "knowledge",
-      action: "添加内容",
-    },
-    {
-      title: "创建并发布应用",
-      description: "绑定知识库、检索参数和生成模型",
-      done: apps.some((app) => app.published),
-      view: "apps",
-      action: "创建应用",
-    },
-  ];
-  const completed = setupSteps.filter((step) => step.done).length;
-  const next = setupSteps.find((step) => !step.done);
-  const recentJobs = jobs.slice(0, 4);
-
-  return (
-    <div className="view-stack">
-      <section className="setup-board">
-        <div className="setup-intro">
-          <p className="eyebrow">工作区启动清单</p>
-          <h2>{next ? `下一步：${next.title}` : "第一条 RAG 链路已经就绪"}</h2>
-          <p>
-            {next
-              ? next.description
-              : "可以进入问答调试，用真实问题检查召回内容和引用。"}
-          </p>
-          <button
-            className="primary-button small"
-            onClick={() => setView(next?.view ?? "chat")}
-          >
-            {next?.action ?? "开始问答调试"}
-            <ArrowRight size={16} />
-          </button>
-        </div>
-        <div className="setup-status">
-          <div className="setup-progress-head">
-            <span>链路完成度</span>
-            <strong>
-              {completed} / {setupSteps.length}
-            </strong>
-          </div>
-          <div className="setup-progress-track">
-            <i style={{ width: `${(completed / setupSteps.length) * 100}%` }} />
-          </div>
-          <div className="setup-steps">
-            {setupSteps.map((step, index) => (
-              <button key={step.title} onClick={() => setView(step.view)}>
-                <span className={step.done ? "done" : ""}>
-                  {step.done ? <Check size={14} /> : index + 1}
-                </span>
-                <small>{step.title}</small>
-              </button>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section className="summary-strip">
-        <Metric
-          label="知识库"
-          value={knowledgeBases.length}
-          note={knowledgeBases.length ? "正在使用" : "等待创建"}
-          icon={<Database />}
-        />
-        <Metric
-          label="已发布应用"
-          value={apps.filter((app) => app.published).length}
-          note={`共 ${apps.length} 个应用`}
-          icon={<AppWindow />}
-        />
-        <Metric
-          label="完成摄取"
-          value={ready}
-          note={`${active} 个处理中`}
-          icon={<FileClock />}
-        />
-        <Metric
-          label="模型端点"
-          value={providers.length}
-          note={`${vectorBackends.length} 个向量库配置`}
-          icon={<ServerCog />}
-        />
-      </section>
-      <div className="overview-grid">
-        <section className="band">
-          <SectionTitle
-            eyebrow="最近任务"
-            title="文档摄取"
-            description="查看文件从排队、解析到写入向量库的状态。"
-          />
-          {recentJobs.length ? (
-            <div className="recent-list">
-              {recentJobs.map((job) => (
-                <button key={job.id} onClick={() => setView("jobs")}>
-                  <span className="recent-icon">
-                    {job.status === "ready" ? (
-                      <CheckCircle2 size={17} />
-                    ) : job.status === "failed" ? (
-                      <CircleAlert size={17} />
-                    ) : (
-                      <Clock3 size={17} />
-                    )}
-                  </span>
-                  <span className="grow">
-                    <strong>摄取任务 · {job.id.slice(0, 8)}</strong>
-                    <small>
-                      {job.stage} · {formatDate(job.created_at)}
-                    </small>
-                  </span>
-                  <Status value={job.status} />
-                </button>
-              ))}
-            </div>
-          ) : (
-            <Empty
-              icon={<FileClock />}
-              title="还没有摄取任务"
-              description="上传第一份文档后，处理状态会显示在这里。"
-            />
-          )}
-        </section>
-
-        <section className="band">
-          <SectionTitle
-            eyebrow="运行状态"
-            title="服务与资源"
-            description="当前租户可用的基础组件。"
-          />
-          <div className="health-list">
-            <span>
-              <i className="health-dot ok" />
-              <b>API 与数据库</b>
-              <small>运行正常</small>
-            </span>
-            <span>
-              <i className="health-dot ok" />
-              <b>模型端点</b>
-              <small>{providers.length || "本地回退"}</small>
-            </span>
-            <span>
-              <i className={`health-dot ${active ? "working" : "ok"}`} />
-              <b>任务队列</b>
-              <small>{active ? `${active} 个运行中` : "空闲"}</small>
-            </span>
-          </div>
-          <button className="text-button" onClick={() => setView("settings")}>
-            查看模型与存储配置
-            <ArrowRight size={15} />
-          </button>
-        </section>
       </div>
     </div>
   );
@@ -1475,266 +1275,6 @@ function AppsView({
   );
 }
 
-interface ChatMessage {
-  role: "user" | "assistant";
-  content: string;
-  citations?: Citation[];
-}
-
-function ChatView({ apps }: { apps: RagApp[] }) {
-  const [appId, setAppId] = useState(apps[0]?.id ?? "");
-  const [conversationId, setConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [selectedCitation, setSelectedCitation] = useState<Citation | null>(
-    null,
-  );
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const selectedAppId = appId || apps[0]?.id || "";
-  async function send(event: FormEvent) {
-    event.preventDefault();
-    const question = inputRef.current?.value.trim();
-    if (!question || !selectedAppId || busy) return;
-    inputRef.current!.value = "";
-    setMessages((current) => [
-      ...current,
-      { role: "user", content: question },
-      { role: "assistant", content: "", citations: [] },
-    ]);
-    setBusy(true);
-    try {
-      await streamChat(selectedAppId, question, conversationId, {
-        onToken: (token) =>
-          setMessages((current) =>
-            current.map((message, index) =>
-              index === current.length - 1
-                ? { ...message, content: message.content + token }
-                : message,
-            ),
-          ),
-        onCitations: (citations) =>
-          setMessages((current) =>
-            current.map((message, index) =>
-              index === current.length - 1
-                ? { ...message, citations: citations as Citation[] }
-                : message,
-            ),
-          ),
-        onDone: (payload) => setConversationId(payload.conversation_id),
-      });
-    } catch (caught) {
-      setMessages((current) =>
-        current.map((message, index) =>
-          index === current.length - 1
-            ? {
-                ...message,
-                content: caught instanceof Error ? caught.message : "请求失败",
-              }
-            : message,
-        ),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <section className="chat-layout">
-      <div className="chat-main">
-        <div className="chat-toolbar">
-          <label>
-            应用
-            <select
-              value={selectedAppId}
-              onChange={(event) => {
-                setAppId(event.target.value);
-                setMessages([]);
-                setConversationId(null);
-              }}
-            >
-              {apps.map((app) => (
-                <option value={app.id} key={app.id}>
-                  {app.name}
-                  {app.published ? "" : "（草稿）"}
-                </option>
-              ))}
-            </select>
-          </label>
-          <span className="trace-state">
-            <i />
-            链路追踪已启用
-          </span>
-        </div>
-        <div className="messages">
-          {!messages.length && (
-            <Empty
-              icon={<MessageSquareText />}
-              title="检索调试台"
-              description="输入一个问题，查看生成答案及实际召回的证据。"
-            />
-          )}
-          {messages.map((message, index) => (
-            <div className={`message ${message.role}`} key={index}>
-              <span className="message-role">
-                {message.role === "user" ? "你" : "RAG"}
-              </span>
-              <div>
-                <p>{message.content || "正在组织证据…"}</p>
-                {message.citations && message.citations.length > 0 && (
-                  <div className="citation-chips">
-                    {message.citations.map((citation) => (
-                      <button
-                        key={citation.chunk_id}
-                        onClick={() => setSelectedCitation(citation)}
-                      >
-                        [{citation.ordinal}] {citation.document_name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-        <form className="composer" onSubmit={send}>
-          <textarea
-            ref={inputRef}
-            rows={2}
-            placeholder={
-              apps.length ? "询问已摄取的企业知识…" : "请先创建 RAG 应用"
-            }
-            disabled={!apps.length || busy}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          <button
-            className="send-button"
-            disabled={!apps.length || busy}
-            title="发送"
-          >
-            <Send size={18} />
-          </button>
-        </form>
-      </div>
-      <aside className="evidence-panel">
-        <div className="evidence-head">
-          <div>
-            <p className="eyebrow">证据</p>
-            <h2>证据详情</h2>
-          </div>
-          {selectedCitation && (
-            <button
-              className="icon-button"
-              title="关闭"
-              onClick={() => setSelectedCitation(null)}
-            >
-              <X size={17} />
-            </button>
-          )}
-        </div>
-        {selectedCitation ? (
-          <div className="evidence-body">
-            <span className="citation-index">[{selectedCitation.ordinal}]</span>
-            <h3>{selectedCitation.document_name}</h3>
-            <p className="evidence-meta">
-              {selectedCitation.section || "文档片段"}
-              {selectedCitation.page_number
-                ? ` · 第 ${selectedCitation.page_number} 页`
-                : ""}
-            </p>
-            <blockquote>{selectedCitation.quote}</blockquote>
-            <p className="mono">相关度 {selectedCitation.score.toFixed(4)}</p>
-          </div>
-        ) : (
-          <div className="evidence-empty">
-            <Search size={22} />
-            <p>点击答案后的引用查看原文片段和检索分数。</p>
-          </div>
-        )}
-      </aside>
-    </section>
-  );
-}
-
-function JobsView({
-  jobs,
-  refresh,
-  notify,
-}: {
-  jobs: Job[];
-  refresh: () => Promise<void>;
-  notify: Notify;
-}) {
-  async function retry(job: Job) {
-    try {
-      await api(`/jobs/${job.id}/retry`, { method: "POST" });
-      notify("任务已重新加入队列");
-      await refresh();
-    } catch (caught) {
-      notify(errorMessage(caught), "error");
-    }
-  }
-  return (
-    <section className="band">
-      <SectionTitle
-        eyebrow="摄取流水线"
-        title="摄取任务"
-        description="解析、切片、向量化与索引的持久化状态。"
-      />
-      {jobs.length ? (
-        <div className="data-table jobs-table">
-          <div className="table-head">
-            <span>任务</span>
-            <span>阶段</span>
-            <span>进度</span>
-            <span>尝试</span>
-            <span />
-          </div>
-          {jobs.map((job) => (
-            <div className="table-row" key={job.id}>
-              <span>
-                <b className="mono">{job.id.slice(0, 8)}</b>
-                <small>{formatDate(job.created_at)}</small>
-              </span>
-              <span>
-                <Status value={job.status} />
-                <small>{job.error_message}</small>
-              </span>
-              <span>
-                <div className="progress">
-                  <i style={{ width: `${job.progress * 100}%` }} />
-                </div>
-                <small>{Math.round(job.progress * 100)}%</small>
-              </span>
-              <span>{job.attempts}</span>
-              <span>
-                {job.status === "failed" && (
-                  <button
-                    className="icon-button"
-                    title="重试"
-                    onClick={() => void retry(job)}
-                  >
-                    <RefreshCw size={16} />
-                  </button>
-                )}
-              </span>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <Empty
-          icon={<FileClock />}
-          title="还没有任务"
-          description="上传文档后可以在这里跟踪每个处理阶段。"
-        />
-      )}
-    </section>
-  );
-}
-
 function EvaluationView({ apps, notify }: { apps: RagApp[]; notify: Notify }) {
   const [datasets, setDatasets] = useState<
     Array<{ id: string; name: string; description: string }>
@@ -1869,9 +1409,11 @@ function OrganizationView({
   const currentTenant = principal.tenants.find(
     (tenant) => tenant.id === principal.tenant_id,
   );
-  const activeKnowledgeBaseId = knowledgeBases.some((item) => item.id === selectedKb)
+  const activeKnowledgeBaseId = knowledgeBases.some(
+    (item) => item.id === selectedKb,
+  )
     ? selectedKb
-    : knowledgeBases[0]?.id ?? "";
+    : (knowledgeBases[0]?.id ?? "");
 
   const loadMembers = useCallback(async () => {
     try {
@@ -1961,7 +1503,10 @@ function OrganizationView({
       const form = new FormData(event.currentTarget);
       await api("/tenants/current", {
         method: "PATCH",
-        body: JSON.stringify({ name: form.get("name"), slug: form.get("slug") }),
+        body: JSON.stringify({
+          name: form.get("name"),
+          slug: form.get("slug"),
+        }),
       });
       const next = await api<Principal>("/auth/me");
       onPrincipalChange(next);
@@ -2019,7 +1564,10 @@ function OrganizationView({
       const form = new FormData(event.currentTarget);
       await api(`/knowledge-bases/${activeKnowledgeBaseId}/grants`, {
         method: "POST",
-        body: JSON.stringify({ user_id: form.get("user_id"), permission: "read" }),
+        body: JSON.stringify({
+          user_id: form.get("user_id"),
+          permission: "read",
+        }),
       });
       await loadGrants();
       await loadAdminData();
@@ -2045,7 +1593,10 @@ function OrganizationView({
       const form = new FormData(event.currentTarget);
       const key = await api<ApiKeyCreated>("/auth/api-keys", {
         method: "POST",
-        body: JSON.stringify({ name: form.get("name"), scopes: ["chat:write"] }),
+        body: JSON.stringify({
+          name: form.get("name"),
+          scopes: ["chat:write"],
+        }),
       });
       setCreatedKey(key);
       await loadAdminData();
@@ -2066,7 +1617,10 @@ function OrganizationView({
   }
 
   async function leaveTenant() {
-    if (!window.confirm("确认离开当前租户？离开后需要管理员再次邀请你才能回来。")) return;
+    if (
+      !window.confirm("确认离开当前租户？离开后需要管理员再次邀请你才能回来。")
+    )
+      return;
     try {
       await api("/tenants/current/membership", { method: "DELETE" });
       onPrincipalChange(null);
@@ -2075,7 +1629,11 @@ function OrganizationView({
     }
   }
 
-  const tabs: Array<{ id: OrganizationTab; label: string; icon: typeof Building2 }> = [
+  const tabs: Array<{
+    id: OrganizationTab;
+    label: string;
+    icon: typeof Building2;
+  }> = [
     { id: "tenant", label: "租户", icon: Building2 },
     { id: "members", label: "成员与角色", icon: UserPlus },
     { id: "access", label: "知识库授权", icon: ShieldCheck },
@@ -2089,12 +1647,20 @@ function OrganizationView({
         <div>
           <p className="eyebrow">租户管理</p>
           <h2>组织与权限工作台</h2>
-          <p>租户是隔离边界，成员角色决定操作能力，知识库授权决定访客能看到的内容。</p>
+          <p>
+            租户是隔离边界，成员角色决定操作能力，知识库授权决定访客能看到的内容。
+          </p>
         </div>
         <div className="org-hero-meta">
-          <span className="status good"><i />当前租户</span>
+          <span className="status good">
+            <i />
+            当前租户
+          </span>
           <strong>{currentTenant?.name ?? principal.tenant_id}</strong>
-          <small>{currentTenant?.slug ?? principal.tenant_id} · {roleLabel(principal.role)}</small>
+          <small>
+            {currentTenant?.slug ?? principal.tenant_id} ·{" "}
+            {roleLabel(principal.role)}
+          </small>
         </div>
       </section>
       <div className="org-tabs" role="tablist" aria-label="组织管理">
@@ -2114,7 +1680,11 @@ function OrganizationView({
       {tab === "tenant" && (
         <div className="organization-grid">
           <section className="band">
-            <SectionTitle eyebrow="当前上下文" title="我的租户" description="同一个账号可以加入多个租户，切换后所有数据和配置都按租户重新加载。" />
+            <SectionTitle
+              eyebrow="当前上下文"
+              title="我的租户"
+              description="同一个账号可以加入多个租户，切换后所有数据和配置都按租户重新加载。"
+            />
             <div className="tenant-cards">
               {principal.tenants.map((tenant) => (
                 <button
@@ -2122,41 +1692,109 @@ function OrganizationView({
                   key={tenant.id}
                   onClick={async () => {
                     if (tenant.id === principal.tenant_id) return;
-                    const next = await api<Principal>(`/auth/switch/${tenant.id}`, { method: "POST" });
+                    const next = await api<Principal>(
+                      `/auth/switch/${tenant.id}`,
+                      { method: "POST" },
+                    );
                     onPrincipalChange(next);
                     await refresh();
                     notify("已切换租户工作区");
                   }}
                 >
-                  <span className="tenant-card-mark"><Building2 size={18} /></span>
-                  <span className="grow"><strong>{tenant.name}</strong><small>{tenant.slug}</small></span>
+                  <span className="tenant-card-mark">
+                    <Building2 size={18} />
+                  </span>
+                  <span className="grow">
+                    <strong>{tenant.name}</strong>
+                    <small>{tenant.slug}</small>
+                  </span>
                   <span className="role-chip">{roleLabel(tenant.role)}</span>
                 </button>
               ))}
             </div>
           </section>
           <section className="band">
-            <SectionTitle eyebrow="新增边界" title="创建租户" description="创建后你会成为新租户所有者，并自动切换到新工作区。" />
+            <SectionTitle
+              eyebrow="新增边界"
+              title="创建租户"
+              description="创建后你会成为新租户所有者，并自动切换到新工作区。"
+            />
             <form className="stacked-form" onSubmit={createTenant}>
-              <label>租户名称<input name="name" required placeholder="华东交付团队" /></label>
-              <label>租户标识（Slug）<input name="slug" required pattern="[a-z0-9][a-z0-9-]{1,78}[a-z0-9]" placeholder="east-delivery" /></label>
-              <button className="primary-button small" disabled={busy}><Plus size={16} />创建并进入</button>
+              <label>
+                租户名称
+                <input name="name" required placeholder="华东交付团队" />
+              </label>
+              <label>
+                租户标识（Slug）
+                <input
+                  name="slug"
+                  required
+                  pattern="[a-z0-9][a-z0-9-]{1,78}[a-z0-9]"
+                  placeholder="east-delivery"
+                />
+              </label>
+              <button className="primary-button small" disabled={busy}>
+                <Plus size={16} />
+                创建并进入
+              </button>
             </form>
           </section>
           {canAdmin && currentTenant && (
             <section className="band">
-              <SectionTitle eyebrow="租户设置" title="更新当前租户" description="名称和 slug 会出现在登录、切换器和审计记录中。" />
+              <SectionTitle
+                eyebrow="租户设置"
+                title="更新当前租户"
+                description="名称和 slug 会出现在登录、切换器和审计记录中。"
+              />
               <form className="stacked-form" onSubmit={updateTenant}>
-                <label>租户名称<input name="name" required defaultValue={currentTenant.name} /></label>
-                <label>租户标识（Slug）<input name="slug" required defaultValue={currentTenant.slug} pattern="[a-z0-9][a-z0-9-]{1,78}[a-z0-9]" /></label>
-                <div className="row-actions"><button className="secondary-button" disabled={busy}><Pencil size={15} />保存租户信息</button><button type="button" className="secondary-button danger-button" onClick={() => void leaveTenant()}><LogOut size={15} />离开租户</button></div>
+                <label>
+                  租户名称
+                  <input
+                    name="name"
+                    required
+                    defaultValue={currentTenant.name}
+                  />
+                </label>
+                <label>
+                  租户标识（Slug）
+                  <input
+                    name="slug"
+                    required
+                    defaultValue={currentTenant.slug}
+                    pattern="[a-z0-9][a-z0-9-]{1,78}[a-z0-9]"
+                  />
+                </label>
+                <div className="row-actions">
+                  <button className="secondary-button" disabled={busy}>
+                    <Pencil size={15} />
+                    保存租户信息
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button danger-button"
+                    onClick={() => void leaveTenant()}
+                  >
+                    <LogOut size={15} />
+                    离开租户
+                  </button>
+                </div>
               </form>
             </section>
           )}
           {!canAdmin && currentTenant && (
             <section className="band">
-            <SectionTitle eyebrow="成员关系" title="离开当前租户" description="离开后当前账号的会话会结束，需要租户管理员再次邀请才能恢复访问。" />
-              <button className="secondary-button danger-button" onClick={() => void leaveTenant()}><LogOut size={15} />离开租户</button>
+              <SectionTitle
+                eyebrow="成员关系"
+                title="离开当前租户"
+                description="离开后当前账号的会话会结束，需要租户管理员再次邀请才能恢复访问。"
+              />
+              <button
+                className="secondary-button danger-button"
+                onClick={() => void leaveTenant()}
+              >
+                <LogOut size={15} />
+                离开租户
+              </button>
             </section>
           )}
         </div>
@@ -2165,28 +1803,101 @@ function OrganizationView({
       {tab === "members" && (
         <section className="band">
           <div className="section-heading action-heading">
-            <SectionTitle eyebrow="成员列表" title={`成员（${members.length}）`} description="角色是租户级能力；所有者和管理员可以管理组织，编辑者可以构建内容，访客只能访问被授权知识库。" />
+            <SectionTitle
+              eyebrow="成员列表"
+              title={`成员（${members.length}）`}
+              description="角色是租户级能力；所有者和管理员可以管理组织，编辑者可以构建内容，访客只能访问被授权知识库。"
+            />
           </div>
           {canAdmin && (
             <form className="form-grid org-invite-form" onSubmit={inviteMember}>
-              <label>邮箱<input name="email" type="email" required placeholder="member@company.com" /></label>
-              <label>显示名称<input name="display_name" required placeholder="成员姓名" /></label>
-              <label>角色<select name="role" defaultValue="viewer"><option value="viewer">访客 · 受限访问</option><option value="editor">编辑者 · 内容编辑</option><option value="admin">管理员 · 组织管理</option>{principal.role === "owner" && <option value="owner">所有者 · 全部权限</option>}</select></label>
-              <label>临时密码（新账号必填）<input name="temporary_password" type="password" minLength={12} placeholder="至少 12 位" /></label>
-              <div className="form-actions"><button className="primary-button small" disabled={busy}><UserPlus size={15} />邀请成员</button></div>
+              <label>
+                邮箱
+                <input
+                  name="email"
+                  type="email"
+                  required
+                  placeholder="member@company.com"
+                />
+              </label>
+              <label>
+                显示名称
+                <input name="display_name" required placeholder="成员姓名" />
+              </label>
+              <label>
+                角色
+                <select name="role" defaultValue="viewer">
+                  <option value="viewer">访客 · 受限访问</option>
+                  <option value="editor">编辑者 · 内容编辑</option>
+                  <option value="admin">管理员 · 组织管理</option>
+                  {principal.role === "owner" && (
+                    <option value="owner">所有者 · 全部权限</option>
+                  )}
+                </select>
+              </label>
+              <label>
+                临时密码（新账号必填）
+                <input
+                  name="temporary_password"
+                  type="password"
+                  minLength={12}
+                  placeholder="至少 12 位"
+                />
+              </label>
+              <div className="form-actions">
+                <button className="primary-button small" disabled={busy}>
+                  <UserPlus size={15} />
+                  邀请成员
+                </button>
+              </div>
             </form>
           )}
           <div className="member-list">
             {members.map((member) => (
               <div className="member-row" key={member.user_id}>
-                <div className="user-avatar">{member.display_name.slice(0, 1).toUpperCase()}</div>
-                <div className="grow"><strong>{member.display_name}</strong><small>{member.email} · 加入于 {formatDate(member.created_at)}</small></div>
+                <div className="user-avatar">
+                  {member.display_name.slice(0, 1).toUpperCase()}
+                </div>
+                <div className="grow">
+                  <strong>{member.display_name}</strong>
+                  <small>
+                    {member.email} · 加入于 {formatDate(member.created_at)}
+                  </small>
+                </div>
                 {canAdmin ? (
-                  <select value={member.role} onChange={(event) => void changeRole(member.user_id, event.target.value)} disabled={(member.user_id === principal.user_id && member.role === "owner") || (member.role === "owner" && principal.role !== "owner")} aria-label={`${member.display_name} 的角色`}>
-                    <option value="viewer">访客</option><option value="editor">编辑者</option><option value="admin">管理员</option><option value="owner" disabled={principal.role !== "owner"}>所有者</option>
+                  <select
+                    value={member.role}
+                    onChange={(event) =>
+                      void changeRole(member.user_id, event.target.value)
+                    }
+                    disabled={
+                      (member.user_id === principal.user_id &&
+                        member.role === "owner") ||
+                      (member.role === "owner" && principal.role !== "owner")
+                    }
+                    aria-label={`${member.display_name} 的角色`}
+                  >
+                    <option value="viewer">访客</option>
+                    <option value="editor">编辑者</option>
+                    <option value="admin">管理员</option>
+                    <option value="owner" disabled={principal.role !== "owner"}>
+                      所有者
+                    </option>
                   </select>
-                ) : <span className="role-chip">{roleLabel(member.role)}</span>}
-                {canAdmin && member.user_id !== principal.user_id && !(member.role === "owner" && principal.role !== "owner") && <button className="icon-button danger-button" title="移除成员" onClick={() => void removeMember(member.user_id)}><UserMinus size={16} /></button>}
+                ) : (
+                  <span className="role-chip">{roleLabel(member.role)}</span>
+                )}
+                {canAdmin &&
+                  member.user_id !== principal.user_id &&
+                  !(member.role === "owner" && principal.role !== "owner") && (
+                    <button
+                      className="icon-button danger-button"
+                      title="移除成员"
+                      onClick={() => void removeMember(member.user_id)}
+                    >
+                      <UserMinus size={16} />
+                    </button>
+                  )}
               </div>
             ))}
           </div>
@@ -2195,19 +1906,94 @@ function OrganizationView({
 
       {tab === "access" && (
         <section className="band">
-          <SectionTitle eyebrow="知识库访问" title="知识库授权" description="管理员和编辑者默认访问当前租户全部知识库；访客只有获得只读授权后才能检索和对话。" />
-          {!canAdmin ? <Empty icon={<ShieldCheck />} title="需要租户管理员权限" description="你可以在这里查看自己的角色，但只有所有者和管理员能修改知识库授权。" /> : knowledgeBases.length === 0 ? <Empty icon={<Database />} title="还没有知识库" description="先在知识库工作台创建资源，再为访客授权。" /> : (
+          <SectionTitle
+            eyebrow="知识库访问"
+            title="知识库授权"
+            description="管理员和编辑者默认访问当前租户全部知识库；访客只有获得只读授权后才能检索和对话。"
+          />
+          {!canAdmin ? (
+            <Empty
+              icon={<ShieldCheck />}
+              title="需要租户管理员权限"
+              description="你可以在这里查看自己的角色，但只有所有者和管理员能修改知识库授权。"
+            />
+          ) : knowledgeBases.length === 0 ? (
+            <Empty
+              icon={<Database />}
+              title="还没有知识库"
+              description="先在知识库工作台创建资源，再为访客授权。"
+            />
+          ) : (
             <div className="access-layout">
               <div>
-                <label>选择知识库<select value={activeKnowledgeBaseId} onChange={(event) => setSelectedKb(event.target.value)}>{knowledgeBases.map((kb) => <option key={kb.id} value={kb.id}>{kb.name}</option>)}</select></label>
-                <div className="grant-callout"><ShieldCheck size={18} /><span><strong>{grants.length} 个显式授权</strong><small>当前知识库的访客访问名单</small></span></div>
+                <label>
+                  选择知识库
+                  <select
+                    value={activeKnowledgeBaseId}
+                    onChange={(event) => setSelectedKb(event.target.value)}
+                  >
+                    {knowledgeBases.map((kb) => (
+                      <option key={kb.id} value={kb.id}>
+                        {kb.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="grant-callout">
+                  <ShieldCheck size={18} />
+                  <span>
+                    <strong>{grants.length} 个显式授权</strong>
+                    <small>当前知识库的访客访问名单</small>
+                  </span>
+                </div>
               </div>
               <div>
                 <form className="inline-form grant-form" onSubmit={grantAccess}>
-                  <label>授予成员<select name="user_id" required defaultValue=""> <option value="" disabled>选择访客</option>{members.filter((member) => member.role === "viewer" && !grants.some((grant) => grant.user_id === member.user_id)).map((member) => <option key={member.user_id} value={member.user_id}>{member.display_name} · {member.email}</option>)}</select></label>
-                  <button className="primary-button small" disabled={busy}><ShieldCheck size={15} />授予只读</button>
+                  <label>
+                    授予成员
+                    <select name="user_id" required defaultValue="">
+                      {" "}
+                      <option value="" disabled>
+                        选择访客
+                      </option>
+                      {members
+                        .filter(
+                          (member) =>
+                            member.role === "viewer" &&
+                            !grants.some(
+                              (grant) => grant.user_id === member.user_id,
+                            ),
+                        )
+                        .map((member) => (
+                          <option key={member.user_id} value={member.user_id}>
+                            {member.display_name} · {member.email}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <button className="primary-button small" disabled={busy}>
+                    <ShieldCheck size={15} />
+                    授予只读
+                  </button>
                 </form>
-                <div className="grant-list">{grants.map((grant) => <div className="grant-row" key={grant.id}><div className="grow"><strong>{grant.display_name}</strong><small>{grant.email}</small></div><span className="role-chip">只读</span><button className="icon-button danger-button" title="撤销授权" onClick={() => void revokeAccess(grant.user_id)}><Trash2 size={15} /></button></div>)}</div>
+                <div className="grant-list">
+                  {grants.map((grant) => (
+                    <div className="grant-row" key={grant.id}>
+                      <div className="grow">
+                        <strong>{grant.display_name}</strong>
+                        <small>{grant.email}</small>
+                      </div>
+                      <span className="role-chip">只读</span>
+                      <button
+                        className="icon-button danger-button"
+                        title="撤销授权"
+                        onClick={() => void revokeAccess(grant.user_id)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           )}
@@ -2216,19 +2002,127 @@ function OrganizationView({
 
       {tab === "keys" && (
         <section className="band">
-          <SectionTitle eyebrow="程序化访问" title="API 密钥" description="为当前租户的服务集成创建密钥。明文只在创建时返回一次，撤销后不可恢复。" />
-          {!canAdmin ? <Empty icon={<KeyRound />} title="需要租户管理员权限" description="API 密钥属于租户级凭证，只有所有者和管理员可以管理。" /> : <>
-            {createdKey && <div className="secret-banner"><div><strong>新密钥：{createdKey.name}</strong><span className="mono">{createdKey.key}</span></div><button className="secondary-button small" onClick={() => void navigator.clipboard?.writeText(createdKey.key)}><Copy size={14} />复制</button><button className="icon-button" title="关闭" onClick={() => setCreatedKey(null)}><X size={15} /></button></div>}
-            <form className="inline-form" onSubmit={createKey}><label>密钥名称<input name="name" required placeholder="生产聊天服务" /></label><button className="primary-button small" disabled={busy}><Plus size={15} />创建密钥</button></form>
-            <div className="key-list">{keys.map((key) => <div className="key-row" key={key.id}><KeyRound size={17} /><div className="grow"><strong>{key.name}</strong><small className="mono">{key.key_prefix}•••• · 创建于 {formatDate(key.created_at)}</small></div><Status value={key.revoked_at ? "cancelled" : "secured"} />{!key.revoked_at && <button className="icon-button danger-button" title="撤销 API 密钥" onClick={() => void revokeKey(key.id)}><Trash2 size={15} /></button>}</div>)}</div>
-          </>}
+          <SectionTitle
+            eyebrow="程序化访问"
+            title="API 密钥"
+            description="为当前租户的服务集成创建密钥。明文只在创建时返回一次，撤销后不可恢复。"
+          />
+          {!canAdmin ? (
+            <Empty
+              icon={<KeyRound />}
+              title="需要租户管理员权限"
+              description="API 密钥属于租户级凭证，只有所有者和管理员可以管理。"
+            />
+          ) : (
+            <>
+              {createdKey && (
+                <div className="secret-banner">
+                  <div>
+                    <strong>新密钥：{createdKey.name}</strong>
+                    <span className="mono">{createdKey.key}</span>
+                  </div>
+                  <button
+                    className="secondary-button small"
+                    onClick={() =>
+                      void navigator.clipboard?.writeText(createdKey.key)
+                    }
+                  >
+                    <Copy size={14} />
+                    复制
+                  </button>
+                  <button
+                    className="icon-button"
+                    title="关闭"
+                    onClick={() => setCreatedKey(null)}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+              <form className="inline-form" onSubmit={createKey}>
+                <label>
+                  密钥名称
+                  <input name="name" required placeholder="生产聊天服务" />
+                </label>
+                <button className="primary-button small" disabled={busy}>
+                  <Plus size={15} />
+                  创建密钥
+                </button>
+              </form>
+              <div className="key-list">
+                {keys.map((key) => (
+                  <div className="key-row" key={key.id}>
+                    <KeyRound size={17} />
+                    <div className="grow">
+                      <strong>{key.name}</strong>
+                      <small className="mono">
+                        {key.key_prefix}•••• · 创建于{" "}
+                        {formatDate(key.created_at)}
+                      </small>
+                    </div>
+                    <Status value={key.revoked_at ? "cancelled" : "secured"} />
+                    {!key.revoked_at && (
+                      <button
+                        className="icon-button danger-button"
+                        title="撤销 API 密钥"
+                        onClick={() => void revokeKey(key.id)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </section>
       )}
 
       {tab === "audit" && (
         <section className="band">
-          <SectionTitle eyebrow="审计记录" title="审计日志" description="组织和资源变更都会记录操作人、动作、资源与时间，便于追踪租户边界内的操作。" />
-          {!canAdmin ? <Empty icon={<ScrollText />} title="需要租户管理员权限" description="审计日志包含组织级信息，只有所有者和管理员可以查看。" /> : audit.length === 0 ? <Empty icon={<ScrollText />} title="还没有审计事件" description="创建成员、知识库或 API 密钥后，操作会显示在这里。" /> : <div className="audit-list">{audit.map((event) => <div className="audit-row" key={event.id}><div className="audit-time">{formatDate(event.created_at)}</div><div className="grow"><strong>{event.action}</strong><small>{event.actor_display_name || event.actor_email || "系统"} · 资源类型：{event.resource_type}{event.resource_id ? ` · ${event.resource_id.slice(0, 8)}` : ""}</small></div><span className="mono">{Object.keys(event.details || {}).length ? JSON.stringify(event.details) : "-"}</span></div>)}</div>}
+          <SectionTitle
+            eyebrow="审计记录"
+            title="审计日志"
+            description="组织和资源变更都会记录操作人、动作、资源与时间，便于追踪租户边界内的操作。"
+          />
+          {!canAdmin ? (
+            <Empty
+              icon={<ScrollText />}
+              title="需要租户管理员权限"
+              description="审计日志包含组织级信息，只有所有者和管理员可以查看。"
+            />
+          ) : audit.length === 0 ? (
+            <Empty
+              icon={<ScrollText />}
+              title="还没有审计事件"
+              description="创建成员、知识库或 API 密钥后，操作会显示在这里。"
+            />
+          ) : (
+            <div className="audit-list">
+              {audit.map((event) => (
+                <div className="audit-row" key={event.id}>
+                  <div className="audit-time">
+                    {formatDate(event.created_at)}
+                  </div>
+                  <div className="grow">
+                    <strong>{event.action}</strong>
+                    <small>
+                      {event.actor_display_name || event.actor_email || "系统"}{" "}
+                      · 资源类型：{event.resource_type}
+                      {event.resource_id
+                        ? ` · ${event.resource_id.slice(0, 8)}`
+                        : ""}
+                    </small>
+                  </div>
+                  <span className="mono">
+                    {Object.keys(event.details || {}).length
+                      ? JSON.stringify(event.details)
+                      : "-"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
     </div>
@@ -2236,7 +2130,11 @@ function OrganizationView({
 }
 
 function roleLabel(role: string) {
-  return ({ owner: "所有者", admin: "管理员", editor: "编辑者", viewer: "访客" })[role] ?? role;
+  return (
+    { owner: "所有者", admin: "管理员", editor: "编辑者", viewer: "访客" }[
+      role
+    ] ?? role
+  );
 }
 
 function SettingsView({
@@ -2644,7 +2542,7 @@ function SettingsView({
                 ? "已配置的模型服务"
                 : tab === "vectors"
                   ? "已配置的向量存储"
-                : "可用的向量模型配置"
+                  : "可用的向量模型配置"
             }
             description="这里的配置仅在当前租户内可见和使用。"
           />
@@ -2669,8 +2567,7 @@ function SettingsView({
                 <div>
                   <strong>{backend.name}</strong>
                   <span>
-                    {backend.backend_type} ·{" "}
-                    {backend.endpoint || "应用数据库"}
+                    {backend.backend_type} · {backend.endpoint || "应用数据库"}
                   </span>
                 </div>
                 <div className="row-actions">
@@ -2715,112 +2612,4 @@ function SettingsView({
       </div>
     </div>
   );
-}
-
-function SectionTitle({
-  eyebrow,
-  title,
-  description,
-}: {
-  eyebrow: string;
-  title: string;
-  description?: string;
-}) {
-  return (
-    <div className="section-title">
-      <p className="eyebrow">{eyebrow}</p>
-      <h2>{title}</h2>
-      {description && <p>{description}</p>}
-    </div>
-  );
-}
-function Metric({
-  label,
-  value,
-  note,
-  icon,
-}: {
-  label: string;
-  value: ReactNode;
-  note: string;
-  icon: ReactNode;
-}) {
-  return (
-    <div className="metric">
-      <div className="metric-icon">{icon}</div>
-      <p>{label}</p>
-      <strong>{value}</strong>
-      <span>{note}</span>
-    </div>
-  );
-}
-function Status({ value }: { value: string }) {
-  const normalized = value.toLowerCase();
-  const good = [
-    "active",
-    "ready",
-    "published",
-    "secured",
-    "completed",
-  ].includes(normalized);
-  const bad = ["failed", "cancelled"].includes(normalized);
-  const labels: Record<string, string> = {
-    active: "可用",
-    ready: "已就绪",
-    published: "已发布",
-    secured: "已加密",
-    completed: "已完成",
-    processing: "处理中",
-    queued: "排队中",
-    draft: "草稿",
-    failed: "失败",
-    cancelled: "已取消",
-    "no key": "无密钥",
-  };
-  return (
-    <span
-      className={`status ${good ? "good" : bad ? "bad" : "neutral"}`}
-      title={labels[normalized] ?? value}
-    >
-      <i />
-      {labels[normalized] ?? value}
-    </span>
-  );
-}
-function Empty({
-  icon,
-  title,
-  description,
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="empty-state">
-      <div>{icon}</div>
-      <h3>{title}</h3>
-      <p>{description}</p>
-    </div>
-  );
-}
-function Loading() {
-  return (
-    <div className="loading">
-      <RefreshCw size={20} />
-      正在加载工作区数据
-    </div>
-  );
-}
-function formatDate(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value));
-}
-
-function errorMessage(caught: unknown) {
-  return caught instanceof Error ? caught.message : "操作失败，请稍后重试";
 }

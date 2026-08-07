@@ -44,6 +44,17 @@ async def test_bootstrap_resources_retrieval_and_citations(
     principal = response.json()
     assert principal["role"] == "owner"
 
+    usage = await client.get("/api/v1/usage")
+    assert usage.status_code == 200
+    assert usage.json()["usage"] == {
+        "members": 1,
+        "knowledge_bases": 0,
+        "documents": 0,
+        "rag_apps": 0,
+        "storage_bytes": 0,
+    }
+    assert usage.json()["limits"]["chat_requests_per_minute"] > 0
+
     backend_response = await client.post(
         "/api/v1/vector-backends",
         json={"name": "Local vectors", "backend_type": "pgvector"},
@@ -356,6 +367,16 @@ async def test_bootstrap_resources_retrieval_and_citations(
                 )
             ).all()
         )
+        version_sizes = list(
+            (
+                await session.scalars(
+                    select(DocumentVersion.size_bytes).where(
+                        DocumentVersion.document_id == document.id
+                    )
+                )
+            ).all()
+        )
+        assert all(size == 0 for size in version_sizes)
         assert not (
             await session.scalars(
                 select(Chunk.id).where(Chunk.document_version_id.in_(version_ids))

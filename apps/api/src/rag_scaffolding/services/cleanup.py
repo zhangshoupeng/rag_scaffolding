@@ -66,6 +66,7 @@ async def cleanup_deleted_document(document_id: str, tenant_id: str) -> None:
                     await asyncio.to_thread(get_object_store().delete, version.object_key)
                     version.object_key = None
                 version.raw_text = None
+                version.size_bytes = 0
 
             chunk_ids = list(
                 (

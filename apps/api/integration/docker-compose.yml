@@ -1,0 +1,62 @@
+name: rag-scaffolding-integration
+
+x-worker-env: &worker-env
+  RAG_ENV: test
+  RAG_AUTO_CREATE_SCHEMA: "false"
+  RAG_DATABASE_URL: postgresql+asyncpg://rag_app:integration-password@postgres:5432/rag
+  RAG_REDIS_URL: redis://redis:6379/0
+  RAG_S3_ENDPOINT: http://minio:9000
+  RAG_S3_ACCESS_KEY: rag
+  RAG_S3_SECRET_KEY: rag-scaffolding
+  RAG_S3_BUCKET: rag-integration
+  RAG_S3_CONNECT_TIMEOUT_SECONDS: "1"
+  RAG_S3_READ_TIMEOUT_SECONDS: "1"
+  RAG_S3_MAX_ATTEMPTS: "1"
+  RAG_SECRET_KEY: integration-secret-key-with-at-least-32-characters
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: rag
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: rag
+    ports: ["55433:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    ports: ["56380:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: rag
+      MINIO_ROOT_PASSWORD: rag-scaffolding
+    ports: ["59000:9000", "59001:9001"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  worker:
+    build:
+      context: ../../..
+      dockerfile: apps/api/Dockerfile
+      target: integration-worker
+    environment: *worker-env
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      minio: { condition: service_healthy }

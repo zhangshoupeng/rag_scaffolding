@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 from starlette.responses import Response
 
-from rag_scaffolding.api.dependencies import ChatDep, PrincipalDep, SessionDep
+from rag_scaffolding.api.dependencies import ChatDep, PrincipalDep, SessionDep, SettingsDep
 from rag_scaffolding.models.entities import (
     Chunk,
     Citation,
@@ -28,6 +28,7 @@ from rag_scaffolding.services.chat import (
     prepared_citations,
     stream_prepared_answer,
 )
+from rag_scaffolding.services.quotas import enforce_chat_rate_limit
 
 router = APIRouter(tags=["chat"])
 logger = logging.getLogger(__name__)
@@ -46,9 +47,11 @@ async def _app_by_id(session: SessionDep, principal: PrincipalDep, app_id: str) 
 async def native_chat(
     payload: ChatRequest,
     session: SessionDep,
+    settings: SettingsDep,
     principal: ChatDep,
 ) -> StreamingResponse:
     app = await _app_by_id(session, principal, payload.app_id)
+    await enforce_chat_rate_limit(settings, tenant_id=principal.tenant_id)
     try:
         prepared = await prepare_answer_question(
             session,
@@ -102,6 +105,7 @@ def _sse(event: str, data: dict[str, object]) -> str:
 async def openai_chat_completion(
     payload: OpenAIChatRequest,
     session: SessionDep,
+    settings: SettingsDep,
     principal: ChatDep,
 ) -> Response:
     app = await session.scalar(
@@ -119,6 +123,7 @@ async def openai_chat_completion(
     )
     if not question:
         raise HTTPException(status_code=400, detail="A user message is required")
+    await enforce_chat_rate_limit(settings, tenant_id=principal.tenant_id)
     last_user_index = max(
         index for index, message in enumerate(payload.messages) if message.role.value == "user"
     )

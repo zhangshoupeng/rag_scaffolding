@@ -126,6 +126,23 @@ export interface Job {
   created_at: string;
 }
 
+export interface QuotaValues {
+  members: number;
+  knowledge_bases: number;
+  documents: number;
+  rag_apps: number;
+  storage_bytes: number;
+}
+
+export interface QuotaLimits extends QuotaValues {
+  chat_requests_per_minute: number;
+}
+
+export interface TenantUsage {
+  usage: QuotaValues;
+  limits: QuotaLimits;
+}
+
 export interface Provider {
   id: string;
   name: string;

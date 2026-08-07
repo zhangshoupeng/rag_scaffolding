@@ -1,4 +1,4 @@
-.PHONY: dev doctor migrate seed test lint format api web compose-up compose-down urls open-web
+.PHONY: dev doctor migrate seed test test-e2e test-full-stack lint format api web compose-up compose-down urls open-web
 
 dev: compose-up
 
@@ -40,6 +40,12 @@ web:
 test:
 	cd apps/api && uv run pytest
 	cd apps/web && npm test
+
+test-e2e:
+	cd apps/web && npm run test:e2e
+
+test-full-stack:
+	./tools/test-full-stack.sh
 
 lint:
 	cd apps/api && uv run ruff check src tests integration && uv run mypy src

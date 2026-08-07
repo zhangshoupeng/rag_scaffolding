@@ -10,6 +10,7 @@ from rag_scaffolding.services.access import accessible_knowledge_base_ids, can_a
 from rag_scaffolding.services.audit import record_audit
 from rag_scaffolding.services.cleanup import cleanup_deleted_document
 from rag_scaffolding.services.outbox import enqueue_task
+from rag_scaffolding.services.quotas import enforce_resource_quotas
 from rag_scaffolding.services.text import resolve_chunking_strategy
 
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
@@ -31,7 +32,10 @@ async def list_knowledge_bases(session: SessionDep, principal: PrincipalDep) -> 
 
 @router.post("", response_model=KnowledgeBaseResponse, status_code=status.HTTP_201_CREATED)
 async def create_knowledge_base(
-    payload: KnowledgeBaseCreate, session: SessionDep, principal: EditorDep
+    payload: KnowledgeBaseCreate,
+    session: SessionDep,
+    settings: SettingsDep,
+    principal: EditorDep,
 ) -> KnowledgeBase:
     try:
         resolve_chunking_strategy(payload.chunk_strategy)
@@ -46,6 +50,12 @@ async def create_knowledge_base(
         )
         if not profile:
             raise HTTPException(status_code=400, detail="Embedding profile not found")
+    await enforce_resource_quotas(
+        session,
+        tenant_id=principal.tenant_id,
+        settings=settings,
+        increments={"knowledge_bases": 1},
+    )
     item = KnowledgeBase(tenant_id=principal.tenant_id, **payload.model_dump())
     session.add(item)
     await session.flush()

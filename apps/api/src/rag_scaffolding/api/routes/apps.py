@@ -1,11 +1,12 @@
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import select
 
-from rag_scaffolding.api.dependencies import EditorDep, PrincipalDep, SessionDep
+from rag_scaffolding.api.dependencies import EditorDep, PrincipalDep, SessionDep, SettingsDep
 from rag_scaffolding.models.entities import KnowledgeBase, RagApp
 from rag_scaffolding.schemas.api import PublishRequest, RagAppCreate, RagAppResponse
 from rag_scaffolding.services.access import accessible_knowledge_base_ids
 from rag_scaffolding.services.audit import record_audit
+from rag_scaffolding.services.quotas import enforce_resource_quotas
 
 router = APIRouter(prefix="/rag-apps", tags=["rag-apps"])
 
@@ -49,8 +50,19 @@ async def list_apps(session: SessionDep, principal: PrincipalDep) -> list[RagApp
 
 
 @router.post("", response_model=RagAppResponse, status_code=status.HTTP_201_CREATED)
-async def create_app(payload: RagAppCreate, session: SessionDep, principal: EditorDep) -> RagApp:
+async def create_app(
+    payload: RagAppCreate,
+    session: SessionDep,
+    settings: SettingsDep,
+    principal: EditorDep,
+) -> RagApp:
     await _validate_knowledge_bases(session, principal.tenant_id, payload.knowledge_base_ids)
+    await enforce_resource_quotas(
+        session,
+        tenant_id=principal.tenant_id,
+        settings=settings,
+        increments={"rag_apps": 1},
+    )
     item = RagApp(tenant_id=principal.tenant_id, **payload.model_dump())
     session.add(item)
     await session.flush()

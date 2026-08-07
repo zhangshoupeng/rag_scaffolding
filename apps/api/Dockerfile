@@ -26,3 +26,12 @@ USER rag
 WORKDIR /app/apps/api
 ENV PATH="/app/.venv/bin:$PATH"
 CMD ["celery", "-A", "rag_scaffolding.worker:celery_app", "worker", "--loglevel=INFO"]
+
+# The full-stack CI path exercises built-in Markdown ingestion without the
+# heavyweight Docling models used by the production worker image.
+FROM source AS integration-worker
+RUN uv sync --frozen --package rag-scaffolding-api --no-dev
+USER rag
+WORKDIR /app/apps/api
+ENV PATH="/app/.venv/bin:$PATH"
+CMD ["celery", "-A", "rag_scaffolding.worker:celery_app", "worker", "--loglevel=INFO", "--concurrency=1"]

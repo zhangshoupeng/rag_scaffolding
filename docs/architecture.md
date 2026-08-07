@@ -49,6 +49,18 @@ Every tenant-owned record includes `tenant_id`. Request authentication establish
 
 Global identity and authentication lookup tables are not protected by tenant RLS because login and API Key resolution happen before tenant context exists. They are not exposed by unscoped resource endpoints. CI migrates a real PostgreSQL database, connects as the non-owner runtime role, and verifies two-tenant reads, rejected cross-tenant writes, authentication lookup, and global outbox dispatch.
 
+## Quotas And Backpressure
+
+Resource quotas are evaluated per tenant for members, Knowledge Bases, Documents, RAG Apps, and retained source bytes. Create paths lock the tenant row before comparing persisted usage with the configured limit, which serializes competing requests and prevents a simple check-then-insert race. Document Version bytes count toward storage without increasing the Document count. A limit of zero means unlimited.
+
+Chat requests use a Redis fixed-window counter keyed by tenant and minute. Redis applies the increment and expiry atomically; a rejected request includes `Retry-After`. Production fails closed with `503` when Redis cannot enforce the limit, while development fails open so local SQLite work does not require Redis. The usage endpoint reads PostgreSQL as the source of truth and does not rely on cached counters.
+
+## Failure Recovery
+
+Celery broker publish retries are disabled because the transactional outbox owns delivery retry and backoff. If Redis is unavailable, the event remains pending in PostgreSQL; after Redis recovers, the Dispatcher publishes it and marks it delivered. Workers use bounded object-store timeouts and task retries. A temporary MinIO failure therefore marks the attempt failed without activating a partial Document Version, then resumes the same idempotent job after storage recovery.
+
+The full-stack integration suite runs these paths against PostgreSQL with RLS, Redis, MinIO, and a real Celery Worker. It stops and restarts Redis and MinIO during the test and verifies final chunks, raw text, active version, and outbox state rather than only checking process health.
+
 ## Versioned Configuration
 
 RAG Apps bind Knowledge Bases, system Prompt, retrieval parameters and provider/model identifiers. Publishing increments the application version. Evaluation runs copy the relevant configuration so historical results remain interpretable after edits.

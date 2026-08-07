@@ -1,8 +1,9 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
@@ -14,6 +15,7 @@ from rag_scaffolding.core.observability import configure_observability
 from rag_scaffolding.core.plugins import load_plugin_modules
 from rag_scaffolding.db.base import Base
 from rag_scaffolding.db.session import engine
+from rag_scaffolding.services.quotas import QuotaBackendUnavailable, QuotaExceeded
 
 settings = get_settings()
 validate_runtime_settings(settings)
@@ -34,7 +36,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.1.0",
+    version="0.2.0",
     openapi_url=f"{settings.api_prefix}/openapi.json",
     docs_url=f"{settings.api_prefix}/docs",
     lifespan=lifespan,
@@ -47,6 +49,38 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(SessionMiddleware, secret_key=settings.secret_key, same_site="lax")
+
+
+@app.exception_handler(QuotaExceeded)
+async def quota_exceeded_handler(_: Request, exc: QuotaExceeded) -> JSONResponse:
+    headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+    code = "rate_limit_exceeded" if exc.retry_after is not None else "quota_exceeded"
+    return JSONResponse(
+        status_code=429 if exc.retry_after is not None else 409,
+        headers=headers,
+        content={
+            "detail": {
+                "code": code,
+                "message": exc.message,
+                "quota": exc.quota,
+                "limit": exc.limit,
+                "used": exc.used,
+                "requested": exc.requested,
+            }
+        },
+    )
+
+
+@app.exception_handler(QuotaBackendUnavailable)
+async def quota_backend_unavailable_handler(
+    _: Request, exc: QuotaBackendUnavailable
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": {"code": "quota_backend_unavailable", "message": str(exc)}},
+    )
+
+
 app.include_router(api_router, prefix=settings.api_prefix)
 app.post("/v1/chat/completions", tags=["openai-compatible"])(openai_chat_completion)
 

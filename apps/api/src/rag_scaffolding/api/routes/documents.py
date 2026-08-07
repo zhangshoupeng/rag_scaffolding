@@ -32,6 +32,7 @@ from rag_scaffolding.services.audit import record_audit
 from rag_scaffolding.services.cleanup import cleanup_deleted_document
 from rag_scaffolding.services.ingestion import next_document_version, process_ingestion
 from rag_scaffolding.services.outbox import enqueue_task
+from rag_scaffolding.services.quotas import enforce_resource_quotas
 from rag_scaffolding.services.storage import get_object_store
 
 router = APIRouter(tags=["documents"])
@@ -259,6 +260,12 @@ async def upload_document(
     )
     if existing:
         return existing
+    await enforce_resource_quotas(
+        session,
+        tenant_id=principal.tenant_id,
+        settings=settings,
+        increments={"documents": 1, "storage_bytes": len(data)},
+    )
     name = file.filename or "document"
     document = Document(
         tenant_id=principal.tenant_id,
@@ -281,6 +288,7 @@ async def upload_document(
         version=1,
         sha256=digest,
         object_key=object_key,
+        size_bytes=len(data),
         parsed_metadata={"content_type": content_type, "size_bytes": len(data)},
     )
     session.add(version)
@@ -356,6 +364,13 @@ async def upload_document_version(
             return duplicate_job
         raise HTTPException(status_code=409, detail="This document content already exists")
 
+    await enforce_resource_quotas(
+        session,
+        tenant_id=principal.tenant_id,
+        settings=settings,
+        increments={"storage_bytes": len(data)},
+    )
+
     version_number = await next_document_version(session, document.id)
     filename = file.filename or document.name
     content_type = (
@@ -372,6 +387,7 @@ async def upload_document_version(
             version=version_number,
             sha256=digest,
             object_key=object_key,
+            size_bytes=len(data),
             parsed_metadata={
                 "content_type": content_type,
                 "size_bytes": len(data),
@@ -431,6 +447,12 @@ async def ingest_url(
     )
     if existing:
         return existing
+    await enforce_resource_quotas(
+        session,
+        tenant_id=principal.tenant_id,
+        settings=settings,
+        increments={"documents": 1},
+    )
     document = Document(
         tenant_id=principal.tenant_id,
         knowledge_base_id=knowledge_base_id,
