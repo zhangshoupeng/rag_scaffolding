@@ -15,23 +15,23 @@
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.15",
     "clsx": "^2.1.1",
-    "lucide-react": "^1.28.0",
-    "next": "^16.1.0",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "lucide-react": "^1.47.0",
+    "next": "^16.3.6",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.62.1",
-    "@testing-library/jest-dom": "^7.0.0",
-    "@testing-library/react": "^16.3.0",
-    "@types/node": "^26.1.2",
-    "@types/react": "^19.2.0",
-    "@types/react-dom": "^19.2.0",
-    "eslint": "^9.39.5",
-    "eslint-config-next": "^16.1.0",
-    "jsdom": "^30.0.1",
-    "prettier": "^3.6.0",
-    "typescript": "^6.0.3",
-    "vitest": "^4.1.10"
+    "@playwright/test": "^1.63.0",
+    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^26.6.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^10.11.0",
+    "eslint-config-next": "^16.3.6",
+    "jsdom": "^30.1.1",
+    "prettier": "^3.9.8",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.1"
   }
 }
